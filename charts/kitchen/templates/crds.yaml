@@ -3208,6 +3208,8 @@ spec:
                 properties:
                   enabled:
                     type: boolean
+                  host:
+                    type: string
                   port:
                     default: 9000
                     format: int32
@@ -3774,6 +3776,10 @@ spec:
                   connection:
                     type: string
                   endpoint:
+                    type: string
+                  publicEndpoint:
+                    type: string
+                  unpublished:
                     type: string
                 type: object
               registry:
@@ -6558,6 +6564,15 @@ spec:
                 type: string
               keepsPodsRunning:
                 type: boolean
+              objectStore:
+                properties:
+                  endpoint:
+                    type: string
+                  inCluster:
+                    type: boolean
+                  publicEndpoint:
+                    type: string
+                type: object
               phase:
                 enum:
                 - Pending
