@@ -60,10 +60,6 @@ spec:
                   type: string
                 type: array
               policyEnvironmentRef:
-                description: |-
-                  PolicyEnvironmentRef binds this runtime environment to an instance-wide
-                  policy environment. When unset, this environment's own governance fields
-                  remain authoritative for backward compatibility.
                 properties:
                   name:
                     minLength: 1
