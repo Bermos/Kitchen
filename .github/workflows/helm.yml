@@ -2674,9 +2674,18 @@ jobs:
             hostAliases:
               - ip: "${address}"
                 hostnames: ["${host}"]
-            containers:
-              - name: probe
+            # Two images, because neither has both tools: the store's image
+            # ships mc and no curl, the probe image curl and no mc. The init
+            # container signs; the probe fetches what it signed, through an
+            # emptyDir that carries the URL and the two CAs.
+            volumes:
+              - name: work
+                emptyDir: {}
+            initContainers:
+              - name: sign
                 image: ${store_image}
+                volumeMounts:
+                  - {name: work, mountPath: /work}
                 env:
                   - {name: ROOT_KEY, value: "${root_key}"}
                   - {name: ROOT_SECRET, value: "${root_secret}"}
@@ -2707,9 +2716,9 @@ jobs:
                     # alias at the in-cluster name would produce a URL no
                     # browser can use.
                     mc alias set public "https://\$PUBLIC_HOST" "\$ROOT_KEY" "\$ROOT_SECRET"
-                    # The store's image ships mc and curl and no sed, awk or
-                    # grep, so the URL comes out of the JSON with shell
-                    # parameter expansion.
+                    # The store's image ships mc and no sed, awk or grep, so
+                    # the URL comes out of the JSON with shell parameter
+                    # expansion.
                     signed=\$(mc --json share download --expire 900s public/presign-probe/ticket.pdf)
                     url=\${signed#*\"share\":\"}
                     url=\${url%%\"*}
@@ -2718,10 +2727,28 @@ jobs:
                       https://\$PUBLIC_HOST/*) ;;
                       *) echo 'the URL was not signed for the published host'; exit 1 ;;
                     esac
+                    printf '%s' "\$url" > /work/url
+                    cp /tmp/public-ca.crt /work/public-ca.crt
+                    cp /tmp/mc/certs/CAs/kitchen-internal.crt /work/internal-ca.crt
+                resources:
+                  requests: {cpu: 10m, memory: 128Mi}
+                  limits: {cpu: 500m, memory: 512Mi}
+            containers:
+              - name: probe
+                image: ${PROBE_IMAGE}
+                volumeMounts:
+                  - {name: work, mountPath: /work}
+                env:
+                  - {name: PUBLIC_HOST, value: "${host}"}
+                command:
+                  - sh
+                  - -ec
+                  - |
+                    url=\$(cat /work/url)
 
                     # And fetch it as the client it was made for: nothing but
                     # the URL and a CA, over the Gateway.
-                    code=\$(curl -sS -o /tmp/got -w '%{http_code}' --cacert /tmp/public-ca.crt \
+                    code=\$(curl -sS -o /tmp/got -w '%{http_code}' --cacert /work/public-ca.crt \
                       --connect-timeout 8 --max-time 30 "\$url")
                     echo "presigned GET: HTTP \$code"
                     [ "\$code" = 200 ] || { echo 'the presigned URL was not served'; exit 1; }
@@ -2732,9 +2759,9 @@ jobs:
                     # same object and the bucket's listing, unsigned, are
                     # refused — asserted as the refusal itself, because "not
                     # 200" also describes a request that never arrived.
-                    object=\$(curl -sS -o /dev/null -w '%{http_code}' --cacert /tmp/public-ca.crt \
+                    object=\$(curl -sS -o /dev/null -w '%{http_code}' --cacert /work/public-ca.crt \
                       --connect-timeout 8 --max-time 30 "https://\$PUBLIC_HOST/presign-probe/ticket.pdf")
-                    listing=\$(curl -sS -o /dev/null -w '%{http_code}' --cacert /tmp/public-ca.crt \
+                    listing=\$(curl -sS -o /dev/null -w '%{http_code}' --cacert /work/public-ca.crt \
                       --connect-timeout 8 --max-time 30 "https://\$PUBLIC_HOST/presign-probe/")
                     echo "unsigned object: HTTP \$object, unsigned listing: HTTP \$listing"
                     [ "\$object" = 403 ] || { echo 'an unsigned read was not refused'; exit 1; }
@@ -2752,7 +2779,7 @@ jobs:
                     # than by matching the body: the code, and where the
                     # redirect points.
                     admin=\$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' \
-                      --cacert /tmp/public-ca.crt --connect-timeout 8 --max-time 30 \
+                      --cacert /work/public-ca.crt --connect-timeout 8 --max-time 30 \
                       "https://\$PUBLIC_HOST/minio/admin/v3/info")
                     echo "admin from outside: \$admin"
                     # Both spellings of the same target: Cilium's Envoy writes
@@ -2768,7 +2795,7 @@ jobs:
                     # this is a route in front of the store and not a change
                     # to the store: the operator provisions through here.
                     inside=\$(curl -sS -o /dev/null -w '%{http_code}' \
-                      --cacert /tmp/mc/certs/CAs/kitchen-internal.crt --connect-timeout 8 --max-time 30 \
+                      --cacert /work/internal-ca.crt --connect-timeout 8 --max-time 30 \
                       "https://kitchen-objectstore.kitchen-system.svc:9000/minio/admin/v3/info")
                     echo "admin inside: HTTP \$inside"
                     [ "\$inside" = 403 ] || {
@@ -2776,7 +2803,6 @@ jobs:
                       exit 1
                     }
 
-                    mc rb --force internal/presign-probe
                     echo presign-ok
                 resources:
                   requests: {cpu: 10m, memory: 128Mi}
@@ -2789,7 +2815,7 @@ jobs:
             case "${phase}" in Succeeded|Failed) break ;; esac
             sleep 2
           done
-          probe_output=$(kubectl -n kitchen-system logs presign-probe 2>&1 || true)
+          probe_output=$(kubectl -n kitchen-system logs presign-probe --all-containers 2>&1 || true)
           echo "probe phase=${phase}"
           echo "${probe_output}"
           kubectl -n kitchen-system delete pod presign-probe --wait=false || true
