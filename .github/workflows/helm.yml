@@ -1285,8 +1285,11 @@ jobs:
       - name: Load the images into kind
         run: |
           set -euo pipefail
-          kind load docker-image kitchen:ci
-          kind load docker-image kitchen-auth:ci
+          # hack/kind-load.sh rather than `kind load docker-image`: a pulled
+          # image keeps its whole multi-platform index under Docker 29's
+          # containerd store, which kind's import cannot read. The script says
+          # why.
+          hack/kind-load.sh kitchen:ci kitchen-auth:ci
           # Pull the dependencies on the runner, where a failed pull can be
           # retried, rather than inside the node where it surfaces as
           # ImagePullBackOff.
@@ -1340,7 +1343,7 @@ jobs:
               [ "$i" = 3 ] && exit 1
               sleep $((i * 15))
             done
-            kind load docker-image "${image}"
+            hack/kind-load.sh "${image}"
           done
 
       # Cilium states the Gateway API version it supports in one place its docs

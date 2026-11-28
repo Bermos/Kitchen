@@ -163,7 +163,7 @@ build_cluster() {
       [[ "${attempt}" == 3 ]] && die "could not pull ${image}"
       sleep $((attempt * 15))
     done
-    kind load docker-image --name "${cluster}" "${image}"
+    "${repo_root}/hack/kind-load.sh" --name "${cluster}" "${image}"
   done
 }
 

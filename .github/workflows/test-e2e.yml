@@ -622,10 +622,11 @@ jobs:
       - name: Load the images into kind
         run: |
           set -euo pipefail
-          kind load docker-image kitchen:ci
-          kind load docker-image "${BUILDER_IMAGE}"
-          kind load docker-image "${BP_BUILDER_IMAGE}"
-          kind load docker-image "${BP_CLONE_IMAGE}"
+          # hack/kind-load.sh rather than `kind load docker-image`: the clone
+          # image is pulled, and a pulled image keeps its whole multi-platform
+          # index under Docker 29's containerd store, which kind's import
+          # cannot read. The script says why.
+          hack/kind-load.sh kitchen:ci "${BUILDER_IMAGE}" "${BP_BUILDER_IMAGE}" "${BP_CLONE_IMAGE}"
 
           answer_to_pin() { # answer_to_pin <repository:tag@sha256:…>
             local pin="$1" reference digest repository
