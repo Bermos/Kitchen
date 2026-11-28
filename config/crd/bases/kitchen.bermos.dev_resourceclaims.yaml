@@ -308,6 +308,15 @@ spec:
                 type: string
               keepsPodsRunning:
                 type: boolean
+              objectStore:
+                properties:
+                  endpoint:
+                    type: string
+                  inCluster:
+                    type: boolean
+                  publicEndpoint:
+                    type: string
+                type: object
               phase:
                 enum:
                 - Pending

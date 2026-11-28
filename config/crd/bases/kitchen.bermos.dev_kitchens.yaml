@@ -598,6 +598,8 @@ spec:
                 properties:
                   enabled:
                     type: boolean
+                  host:
+                    type: string
                   port:
                     default: 9000
                     format: int32
@@ -1164,6 +1166,10 @@ spec:
                   connection:
                     type: string
                   endpoint:
+                    type: string
+                  publicEndpoint:
+                    type: string
+                  unpublished:
                     type: string
                 type: object
               registry:
