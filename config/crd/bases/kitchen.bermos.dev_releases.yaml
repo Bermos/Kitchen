@@ -27,35 +27,16 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Release is the Schema for the releases API.
         properties:
           apiVersion:
-            description: |-
-              APIVersion defines the versioned schema of this representation of an object.
-              Servers should convert recognized schemas to the latest internal value, and
-              may reject unrecognized values.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
             type: string
           kind:
-            description: |-
-              Kind is a string value representing the REST resource this object represents.
-              Servers may infer this from the endpoint the client submits requests to.
-              Cannot be updated.
-              In CamelCase.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
             type: string
           metadata:
             type: object
           spec:
-            description: |-
-              ReleaseSpec is an immutable snapshot: an image digest plus the configuration
-              it should run with. Named Release (not Deployment) to avoid colliding with
-              apps/v1 Deployment.
             properties:
               buildRef:
-                description: |-
-                  LocalObjectReference references another Kitchen object by name within the
-                  platform namespace. Cross-namespace references are not supported in v1alpha1.
                 properties:
                   name:
                     minLength: 1
@@ -64,21 +45,11 @@ spec:
                 - name
                 type: object
               configSnapshot:
-                description: |-
-                  ConfigSnapshot is a frozen copy of a Project's deployable configuration at
-                  build time. Old Releases do not drift when the Project spec changes later,
-                  which is what makes rollback exact.
                 properties:
                   env:
                     items:
-                      description: |-
-                        EnvVar is a single environment variable for an application. Exactly one of
-                        Value, SecretRef, or FromResourceClaim should be set. PreviewValue, when set,
-                        replaces Value in preview environments.
                       properties:
                         fromResourceClaim:
-                          description: Value taken from a ResourceClaim binding (e.g.
-                            a provisioned database URL).
                           properties:
                             key:
                               minLength: 1
@@ -94,17 +65,8 @@ spec:
                           minLength: 1
                           type: string
                         previewValue:
-                          description: Literal value used in preview environments
-                            instead of Value.
                           type: string
                         secretRef:
-                          description: |-
-                            Value taken from a Secret in the project's application namespace: the
-                            project's own secrets, a claim's binding, or one an external operator
-                            syncs in. It may not name one of the platform's own credentials there
-                            — names beginning "kitchen-" are reserved, apart from
-                            kitchen-project-secrets and kitchen-project-files — and an Environment
-                            refuses to materialize a Release whose variable names one.
                           properties:
                             key:
                               minLength: 1
@@ -117,7 +79,6 @@ spec:
                           - name
                           type: object
                         value:
-                          description: Literal value.
                           type: string
                       required:
                       - name
@@ -127,92 +88,22 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                   files:
-                    description: |-
-                      Files are the configuration files this release's workloads are handed,
-                      frozen for the same reason the variables are and with one difference
-                      that matters: a plain file's *content* is frozen here, so rolling back
-                      restores the file that release ran with, byte for byte.
-
-                      A secret file's content is not here and cannot be — it is a
-                      credential, held where no response reads it back, and a Release is
-                      read by everyone who may read the project. A rollback restores the
-                      declaration and the file's current content, which is the same bargain
-                      a variable bound to a secret already makes.
                     items:
-                      description: |-
-                        ConfigFile is one file of a project's deployable configuration: what is in
-                        it, where it is mounted, and which of the unit's workloads read it.
-
-                        **Secrecy is a flag on this one object rather than a second list**, and the
-                        reasoning is in docs/api/files.md: a file that becomes secret keeps its
-                        path, its workloads and its place in the list, so splitting the declaration
-                        in two would mean moving it house to change one property of its content.
-                        What *is* split is the writing: a plain file's content travels on
-                        `PATCH /projects/{name}` with the rest of the declaration, and a secret
-                        file's content has a route of its own that no response reads back.
-
-                        **A file is never templated from the environment.** It is stored and
-                        mounted exactly as written. Substituting variables into it would make the
-                        platform a template engine, which is the first step towards the thing
-                        #285's compiled catalogue exists to refuse — and the moment a file is
-                        rendered per environment it stops being the thing the Release froze.
                       properties:
                         content:
-                          description: |-
-                            Content is the file, verbatim. It is empty for a secret file, whose
-                            content the platform holds where nothing reads it back, and may be
-                            empty for a plain one — a file that has to exist and say nothing is a
-                            thing some software wants.
                           maxLength: 131072
                           type: string
                         name:
-                          description: |-
-                            Name identifies the file within the project — it is the key the
-                            platform stores the content under and the name every other surface
-                            refers to it by, so it is a key rather than a path: `configuration`,
-                            `app-ini`. The path is separate because two workloads of one unit may
-                            want the same file in different places one day, and because a path is
-                            not a usable key.
                           maxLength: 253
                           pattern: ^[-._a-zA-Z0-9]+$
                           type: string
                         path:
-                          description: |-
-                            Path is where the file appears inside the container: absolute, and
-                            naming the file itself rather than the directory it is in. Only that
-                            one path is replaced — the rest of the directory is the image's, which
-                            is what a config file dropped beside an application's own files needs.
-
-                            **It is optional, and a file with no path is placed in no container.**
-                            Such a file exists to be seeded into a volume by a workload's `init`
-                            (#348), and it has to be able to have no path because a mounted config
-                            file is read-only: mounted at the place the seed would write, it would
-                            shadow the volume's own copy for ever and the application could never
-                            rewrite what it was given. A file that neither names a path nor is
-                            seeded anywhere is inert, which is a declaration that does nothing
-                            rather than one that does something surprising.
                           maxLength: 1024
                           pattern: ^/([^/]+/)*[^/]+$
                           type: string
                         secret:
-                          description: |-
-                            Secret says the content is a credential: it is held in a Secret rather
-                            than in this object, written through its own route, and never answered
-                            by any response on the API. The declaration — the path, the workloads,
-                            the fact of it — stays here and is read by anyone who may read the
-                            project, because that is not the secret part.
                           type: boolean
                         workloads:
-                          description: |-
-                            Workloads are the workloads of this unit that mount the file, by name
-                            — `web` for the web process, and a process's own name for anything in
-                            `spec.processes`. An empty list is every workload of the unit, which
-                            is what a vendored application's single config file wants and is
-                            therefore the default.
-
-                            It is a list of names rather than a per-workload declaration because
-                            one file reaching three workloads is one fact: a unit is one
-                            application, and its configuration file is the application's.
                           items:
                             type: string
                           type: array
@@ -230,55 +121,7 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                   processes:
-                    description: |-
-                      Processes are the project's workers and scheduled jobs as they stood
-                      when this Release was built. They are here for the same reason the
-                      environment variables are: a rollback that ran today's worker command
-                      against yesterday's image would not be a rollback.
                     items:
-                      description: |-
-                        ProcessSpec is one workload of a Project besides its web process: the
-                        project's environment, started differently — and, since #271, optionally
-                        built differently and addressed on its own.
-
-                        The Release is already the right unit — an immutable image plus a config
-                        snapshot — so a worker and a scheduled job are not another build. They are
-                        the build's image run with another command, which is why this list is
-                        snapshotted into the Release along with the environment variables and the
-                        runtime: rolling back runs the processes the rollback target declared, not
-                        the ones the Project declares today. A workload that declares a [Build] of
-                        its own is the same story with one more frozen field: the Release records
-                        the digest each workload was built to, so a rollback restores the exact set
-                        of images that release declared rather than today's.
-
-                        The two rules test `has(self.schedule)` rather than comparing to an empty
-                        string, and it is not only shorter: the field is `omitempty`, so an absent
-                        schedule is an absent key and `has` is the exact question. Only a `cron`
-                        takes one — a worker and a service both run continuously, and a schedule on
-                        either would be a setting that read back and did nothing.
-
-                        The port rules and the health rules are the same shape of refusal rather
-                        than a silent omission. Only a service is addressed, so only a service has
-                        a port; a worker publishes no container port of its own, so a health check
-                        that named none would check nothing; and a run's verdict — a scheduled
-                        one's or a deploy task's — is its exit status, not a probe.
-
-                        A task is refused a health check and a singleton declaration for the same
-                        reason a scheduled process is: it is one run, so there is nothing to keep
-                        alive and nothing a second copy could overlap with. It takes a `timeout`,
-                        which is the one bound a deploy waiting on it needs, and it is the one
-                        workload whose `replicas` is meaningless in both directions — ignored
-                        rather than refused, so that changing a process's type does not require
-                        deleting a field first.
-
-                        The singleton rules are `RuntimeSpec`'s, read for a workload. A worker is
-                        exactly the workload that declaration was filed for and the one it did not
-                        reach (#250), and it refuses a second replica rather than clamping one for
-                        the same reason: a value silently lowered reads back as a setting that did
-                        not take. A service takes it on the same terms. A scheduled process is
-                        refused it outright, because whether two of its runs may overlap is
-                        `concurrencyPolicy` — a second spelling of that question would be a setting
-                        that reads back and does nothing.
                       properties:
                         args:
                           items:
@@ -286,71 +129,16 @@ spec:
                           type: array
                           x-kubernetes-list-type: atomic
                         build:
-                          description: |-
-                            Build says this workload is built from the repository in its own
-                            right, rather than running the project's image with another command.
-
-                            It is what makes a monorepo one project instead of four (#271): four
-                            directories, four images, one commit, one Release, one rollback. The
-                            Release records the digest each workload was built to, so restoring it
-                            restores that exact set — never today's.
-
-                            Absent is the original arrangement and stays the default: the workload
-                            runs the project's own image, which is what a worker sharing the web
-                            process's codebase wants and is one build rather than two.
-
-                            It is refused on a scheduled process. A cron workload is a command run
-                            against an image on a timer; giving it a build of its own would mean
-                            an image built on every commit whose only purpose is to be started
-                            four times a day, which is the worker or service that ships it —
-                            declare the build there and point the schedule at it.
                           properties:
                             dockerfilePath:
                               default: Dockerfile
-                              description: |-
-                                DockerfilePath is the Dockerfile, relative to RootDirectory, for a
-                                dockerfile build — and the file an `auto` build looks for before it
-                                decides this workload is one.
                               type: string
                             dockerfileTarget:
-                              description: |-
-                                DockerfileTarget is which stage of that Dockerfile produces this
-                                workload's image — BuildKit's `--target`. Empty is not "the last
-                                stage": it is "nothing of its own to say", and the project's answer
-                                stands in — the commit's own kitchen.json where it declared one, and
-                                `ProjectBuildSpec.DockerfileTarget` where it did not. A unit built
-                                from one multi-stage file names the stage once and each workload that
-                                differs says so.
-
-                                It is per workload because that is the shape the feature is for: one
-                                file that yields an API, a worker and a migration runner is ordinary
-                                practice, and without a stage of its own each of them ships whichever
-                                stage was written last — a build that succeeds and produces the wrong
-                                thing.
-
-                                A workload built with buildpacks inherits nothing — the lifecycle has
-                                no stages, so the unit's stage is not a stage of anything that image
-                                builds — but one that names a stage itself keeps it and is refused for
-                                it. A stage this workload's Dockerfile does not declare fails the
-                                build naming this workload.
                               maxLength: 128
                               pattern: ^[A-Za-z][A-Za-z0-9_.-]*$
                               type: string
                             rootDirectory:
                               default: .
-                              description: |-
-                                RootDirectory is the directory of the repository this workload is
-                                built from — this workload's **build root**, on exactly the terms
-                                `ProjectBuildSpec.RootDirectory` is the project's: it is what is
-                                built, DockerfilePath is relative to it, and nothing above it is part
-                                of this workload's build. internal/detect is where that meaning is
-                                written down, and everything that spells or refuses one of these paths
-                                reads it there.
-
-                                It is relative to the repository root, not to the project's own root
-                                directory: the whole point is that the unit is a repository holding
-                                several workloads, so each names where it lives once rather than
-                                relative to whichever of them the project happened to call its own.
                               type: string
                             strategy:
                               allOf:
@@ -363,156 +151,51 @@ spec:
                                 - dockerfile
                                 - buildpacks
                               default: auto
-                              description: |-
-                                Strategy is how the image is produced, defaulting to `auto` — which is
-                                the project's own default, over this workload's root directory rather
-                                than over the project's.
-
-                                `auto` resolves in one order: a Dockerfile at DockerfilePath under
-                                RootDirectory wins and this is a dockerfile build; otherwise the
-                                framework detection finds there decides, and this is a buildpacks
-                                build; otherwise the build fails with a message naming this workload
-                                and the two things that would settle it — a Dockerfile where this
-                                workload's build looks for one, or a `strategy` of its own.
-
-                                It is the repository that answers it, not the project: a workload does
-                                not inherit the project's strategy, and `Kitchen.spec.builds.
-                                defaultStrategy` is what an unconfigured *project* does. Detection
-                                here settles the strategy alone — a workload names its own port and
-                                its own command, which are the other two things detection would have
-                                been asked for.
                               type: string
                           type: object
                         command:
-                          description: |-
-                            Command replaces the image's entrypoint, and Args its arguments. Both
-                            are optional and both are exec form — a list of words, never a shell
-                            line — which is the same reason the build jobs take two containers
-                            instead of an `sh -c`: a string that reaches a shell is a string
-                            somebody can put a `;` in.
-
-                            A worker whose image already starts the right process needs neither. A
-                            buildpacks-built image does: the buildpack chose a web server, and
-                            `command: ["node", "worker.js"]` is how the same image becomes the
-                            worker.
                           items:
                             type: string
                           type: array
                           x-kubernetes-list-type: atomic
                         concurrencyPolicy:
                           default: Forbid
-                          description: |-
-                            ConcurrencyPolicy is what happens when a run is due and the last one
-                            has not finished.
                           enum:
                           - Allow
                           - Forbid
                           - Replace
                           type: string
                         health:
-                          description: |-
-                            Health is how the platform checks that a worker is working. It is
-                            opt-in here where it is automatic for the web process, and the reason
-                            is the same one that makes a worker cheap: nothing addresses it, so
-                            there is no port to fall back on and no request whose failure would
-                            otherwise show. A worker that serves a health listener says which port
-                            on it; one that does not gets no probes, and its liveness is whether
-                            its process is still running.
                           properties:
                             failureThreshold:
-                              description: |-
-                                FailureThreshold is how many checks in a row have to fail before a
-                                running container is taken out of service — and, where the check is an
-                                HTTP one, restarted. Defaults to DefaultProbeFailureThreshold.
                               format: int32
                               minimum: 1
                               type: integer
                             path:
-                              description: |-
-                                Path is the HTTP path the platform asks for. A 2xx or 3xx answer is
-                                the application saying it is working.
-
-                                **Left unset, the check is a TCP connect to the port instead.** That
-                                is a weaker claim than an HTTP 200 and much better than asserting a
-                                readiness nothing established. It is deliberately not `GET /`: plenty
-                                of applications answer that before they are ready, and one that 404s
-                                there would never become Ready at all.
                               maxLength: 253
                               pattern: ^/
                               type: string
                             periodSeconds:
-                              description: |-
-                                PeriodSeconds is how often the check is made. Defaults to
-                                DefaultProbePeriodSeconds.
                               format: int32
                               minimum: 1
                               type: integer
                             port:
-                              description: |-
-                                Port the probe is made against, when it is not the port the
-                                application is published on. A separate admin or metrics listener is
-                                the usual reason.
                               format: int32
                               maximum: 65535
                               minimum: 1
                               type: integer
                             startupFailureThreshold:
-                              description: |-
-                                StartupFailureThreshold is the same count for a container that has not
-                                answered yet, and it is generous — DefaultStartupFailureThreshold
-                                checks, so a container has StartupFailureThreshold x PeriodSeconds to
-                                come up before the platform gives up on it.
-
-                                It is a separate number, and that is the whole point of a startup
-                                probe: slow startup is a legitimate state, and a liveness threshold
-                                loose enough to tolerate it is too loose to catch a wedge afterwards.
                               format: int32
                               minimum: 1
                               type: integer
                             timeoutSeconds:
-                              description: |-
-                                TimeoutSeconds is how long one check may take before it counts as a
-                                failure. Defaults to DefaultProbeTimeoutSeconds.
                               format: int32
                               minimum: 1
                               type: integer
                           type: object
                         image:
-                          description: |-
-                            Image says this workload runs an image this platform did not build:
-                            a repository somewhere, and a tag or a digest of it (#307).
-
-                            It is the third answer to the question [Build] asks, and the reason
-                            the two exclude each other is that they are answers to one question.
-                            Absent from both is the original arrangement and still the default:
-                            the workload runs the project's own image with another command.
-
-                            A unit may mix them freely — an upstream image as one workload and a
-                            sidecar built from the repository as another — and that is the case
-                            this field exists for. They ship in one Release, which records the
-                            digest each of them resolved to, so the unit rolls back as one and the
-                            vendored digests come back exactly as the built ones do.
-
-                            It takes no build strategy, no root directory and no Dockerfile
-                            because there is nothing to detect: [ProcessBuildSpec] deliberately
-                            has no `auto` that reaches outside the repository (#305), and a
-                            vendored workload sidesteps that question rather than adding to it.
                           properties:
                             connectionRef:
-                              description: |-
-                                ConnectionRef is the credential the image is *pulled* with: a
-                                Connection with the imageStore capability, holding a docker config for
-                                the registry this repository is on.
-
-                                It is separate from `spec.registry` — the credential the platform
-                                *pushes* under — because they are two registries and, for a vendored
-                                image, two accounts: the platform never writes where a vendor
-                                publishes, and the account it pushes its own builds with has no
-                                business being handed to a third party's registry.
-
-                                Absent means an anonymous pull, which is what the great majority of
-                                vendored images want: a public image needs no credential at all, and
-                                requiring one would be a Connection somebody had to invent.
                               properties:
                                 name:
                                   minLength: 1
@@ -521,72 +204,22 @@ spec:
                               - name
                               type: object
                             digest:
-                              description: |-
-                                Digest pins the exact content, `sha256:` and sixty-four hex digits. It
-                                is what a Release records whatever was declared here, because a tag is
-                                a moving target and a rollback that followed one would not be a
-                                rollback.
                               pattern: ^sha256:[a-f0-9]{64}$
                               type: string
                             repository:
-                              description: |-
-                                Repository is where the image lives, registry host included and
-                                without a tag or a digest — `ghcr.io/home-assistant/home-assistant`,
-                                `docker.io/library/postgres`. The host is written out rather than
-                                defaulted to Docker Hub: every other image reference the platform
-                                stores is fully qualified, and a bare `postgres` that resolved
-                                somewhere by convention would be the one that did not.
                               maxLength: 255
                               minLength: 1
                               pattern: ^([a-z0-9]+([.\-_][a-z0-9]+)*(:[0-9]+)?/)?[a-z0-9]+([._\-][a-z0-9]+)*(/[a-z0-9]+([._\-][a-z0-9]+)*)*$
                               type: string
                             signature:
-                              description: |-
-                                Signature is whose signature on this image the platform should check,
-                                and against what.
-
-                                Absent means the platform still *looks* — whether a vendor signs at all
-                                is a fact worth recording either way — and records what it found
-                                without being able to say it is the right signer's. See
-                                ImageSignatureSpec, and UpstreamSignatureResult for the three answers.
-
-                                It can also be declared once on the pulling Connection, which is where
-                                it belongs when a whole registry is one vendor's; what is written here
-                                wins for this image.
                               properties:
                                 identity:
-                                  description: |-
-                                    Identity is the signer the signature must additionally name — a
-                                    keyless signature's certificate subject, `releases@example.com` or a
-                                    workflow URI. Matched exactly and case-insensitively, never as a
-                                    pattern.
-
-                                    **On its own it cannot produce a `verified` result**, and that is a
-                                    deliberate refusal rather than a gap: a certificate embedded in a
-                                    signature is a claim by whoever wrote the certificate, and Kitchen
-                                    holds no Fulcio root to chain it to. An identity with no key beside it
-                                    therefore reads `unverifiable`, saying so. Naming it is still worth
-                                    doing — the fact travels into the adoption attestation, and the
-                                    platform will not call a signature verified that names somebody else.
                                   maxLength: 255
                                   type: string
                                 issuer:
-                                  description: |-
-                                    Issuer is the OIDC issuer that identity was certified by
-                                    (`https://token.actions.githubusercontent.com`). It narrows Identity
-                                    and means nothing without one.
                                   maxLength: 255
                                   type: string
                                 publicKeyRef:
-                                  description: |-
-                                    PublicKeyRef names a Secret in the platform namespace holding the
-                                    vendor's public key under `public.pem` — the same spelling the
-                                    platform's own signing key uses, so an operator learns one convention.
-
-                                    It is what makes a `verified` result possible. Key-based verification
-                                    is complete on its own: the bytes either check out under that key or
-                                    they do not, and the platform needs no trust root, no transparency log
-                                    and no network to say which.
                                   properties:
                                     name:
                                       minLength: 1
@@ -596,8 +229,6 @@ spec:
                                   type: object
                               type: object
                             tag:
-                              description: Tag is the version as the vendor publishes
-                                it — `2026.9.1`, `stable`.
                               maxLength: 128
                               pattern: ^[A-Za-z0-9_][A-Za-z0-9._-]*$
                               type: string
@@ -610,56 +241,15 @@ spec:
                               to run'
                             rule: has(self.tag) || has(self.digest)
                         init:
-                          description: |-
-                            Init is what this workload needs done inside the volumes it mounts
-                            before its own container starts (#348). It is [RuntimeSpec.Init] for a
-                            named workload, on the same terms and for the same reason: a volume
-                            claim names one process, and the process that mounts an empty
-                            filesystem is the one that cannot start on it.
-
-                            Every type takes it, a deploy task included — a task's run is a pod
-                            like any other, and a migration that writes into a volume needs the
-                            tree as much as the worker that reads it afterwards.
                           items:
-                            description: |-
-                              VolumeInit is the preparation one workload needs done inside one of the
-                              volumes it mounts, before its own container starts.
-
-                              It names the volume claim rather than carrying absolute paths, and that is
-                              what makes the whole feature safe rather than carefully validated: every
-                              path in it is relative to that claim's mount, and the init container mounts
-                              nothing but the volumes named here and the platform's own copy of the files
-                              it seeds from. A step cannot reach out of the volume because there is
-                              nothing out there to reach.
                             properties:
                               directories:
-                                description: Directories are created inside the volume
-                                  if they are not there.
                                 items:
-                                  description: VolumeInitDirectory is one directory
-                                    the process needs to find.
                                   properties:
                                     mode:
-                                      description: |-
-                                        Mode is the permission bits the directory is created with, in octal
-                                        and written as a string — `"0750"`. A string because the number is
-                                        octal and JSON's is not: `0750` decimal is 1356 octal, which is the
-                                        classic way a mode field means something nobody intended.
-
-                                        It applies only when the directory is created. A directory that is
-                                        already there keeps whatever mode it has, because the volume belongs
-                                        to the application from its first start onwards.
                                       pattern: ^0[0-7]{3}$
                                       type: string
                                     path:
-                                      description: |-
-                                        Path is where it goes inside the volume, relative to the claim's own
-                                        mount path: `data`, `custom_components/foo`.
-
-                                        The pattern is what makes it relative *by construction* rather than by
-                                        a check that could be forgotten: every segment starts with a letter, a
-                                        digit or an underscore, so `..`, `.` and a leading `/` are not
-                                        spellable and there is no path here that leaves the volume.
                                       maxLength: 512
                                       pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$
                                       type: string
@@ -671,43 +261,16 @@ spec:
                                 - path
                                 x-kubernetes-list-type: map
                               seed:
-                                description: Seed copies configuration files into
-                                  the volume, once each.
                                 items:
-                                  description: |-
-                                    VolumeInitSeed is a configuration file copied into the volume, and only if
-                                    the destination is not there already.
-
-                                    The source is a file of `spec.files` (#311) — the same declaration, the
-                                    same content frozen into the Release — because a config file is the thing
-                                    the platform already knows how to hold, snapshot and roll back. What is
-                                    different is where it ends up: mounted, a config file is read-only and
-                                    would shadow the volume's own copy for ever; seeded, it is written once and
-                                    is the application's from then on.
-
-                                    A file used only as a seed is a file with no `path`: it is placed in no
-                                    container and exists to be copied in here. See [ConfigFile.Path].
                                   properties:
                                     file:
-                                      description: |-
-                                        File is the name of the configuration file to copy — the key in
-                                        `spec.files`, not a path.
                                       maxLength: 253
                                       pattern: ^[-._a-zA-Z0-9]+$
                                       type: string
                                     mode:
-                                      description: |-
-                                        Mode is the permission bits the copy is created with, in octal as a
-                                        string. Applied only when the file is written, for the reason a
-                                        directory's is.
                                       pattern: ^0[0-7]{3}$
                                       type: string
                                     path:
-                                      description: |-
-                                        Path is where the copy goes inside the volume, relative to the claim's
-                                        mount path and naming the file itself: `configuration.yaml`,
-                                        `conf/app.ini`. Parent directories are created as needed, so a seed
-                                        deep in a tree does not need a `directories` entry as well.
                                       maxLength: 512
                                       pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$
                                       type: string
@@ -720,15 +283,6 @@ spec:
                                 - path
                                 x-kubernetes-list-type: map
                               volume:
-                                description: |-
-                                  Volume is the ResourceClaim of type `volume` this prepares, by name,
-                                  and it has to be one this same workload mounts.
-
-                                  A claim names the one process that mounts it (#267), so the pairing is
-                                  already decided elsewhere and this only points at it. An init naming a
-                                  volume this workload does not mount is refused where the two can be
-                                  compared — the environment's reconcile — and says so on the
-                                  environment rather than producing a pod that fails obscurely.
                                 maxLength: 63
                                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                                 type: string
@@ -745,15 +299,6 @@ spec:
                           - volume
                           x-kubernetes-list-type: map
                         name:
-                          description: |-
-                            Name identifies the process within the project. It is a DNS label
-                            because it appears in the name of everything the process
-                            materializes — `<environment>-<name>` — and in the log query
-                            vocabulary as `process:<name>`.
-
-                            `web` is refused: the web process is `spec.runtime`, and a second
-                            spelling of it would be a process nothing routes to answering to the
-                            name of the one that is routed to.
                           maxLength: 48
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
@@ -762,94 +307,25 @@ spec:
                               process
                             rule: self != 'web'
                         port:
-                          description: |-
-                            Port is the port a service workload listens on, and the port the
-                            Service in front of it is published on — the two are the same number
-                            deliberately, because a workload addressed by the rest of the unit is
-                            addressed over whatever protocol it speaks, and a Service that
-                            renumbered the port would make `KITCHEN_SERVICE_<NAME>_PORT` and the
-                            application's own configuration disagree.
-
-                            It is required on a service and refused on anything else, at admission
-                            and at the API. A worker publishes nothing, so a port on one would be
-                            a setting that reads back and does nothing — the port a worker's
-                            health listener sits on is `health.port`, which is the question that
-                            field already asks.
                           format: int32
                           maximum: 65535
                           minimum: 1
                           type: integer
                         previews:
-                          description: |-
-                            Previews says whether this workload runs in preview environments too.
-
-                            **A worker and a scheduled job are off unless they say otherwise, and
-                            that is the decision rather than an omission.** A preview that emails
-                            customers nightly is a bad afternoon, and a preview worker draining
-                            the production queue is a worse one — the preview shares the project's
-                            environment variables, so it is pointed at whatever the production
-                            process is pointed at unless somebody overrode it.
-
-                            **A deploy task is on unless it says otherwise**, and for the reason a
-                            preview exists: a preview gets its own database branch, or an empty
-                            one, and a branch nothing has migrated is a preview that comes up
-                            broken. It runs against the preview's own resources — the same
-                            bindings the preview's other workloads read — so the capability that
-                            would be dangerous, running against another environment's data, is not
-                            one it has.
-
-                            **A service is on unless it says otherwise**, and for the reason the
-                            unit exists: a service workload is addressed by its own environment's
-                            siblings and by nothing else, so leaving it out of a preview protects
-                            nothing and breaks the preview — the web process comes up pointed at a
-                            Service with no pods behind it. #271's whole argument is that a
-                            preview of a multi-workload unit has to be the whole set; a default
-                            that quietly shipped half of it would defeat it.
-
-                            It is a pointer so that an absent value can mean "the default for this
-                            type" and `false` can mean false, which a bool with `omitempty` cannot
-                            say: the field is dropped from the serialized object, and a service
-                            deliberately kept out of previews would be silently put back on every
-                            write. It is [PreviewsSpec.Enabled]'s reasoning, one level down.
                           type: boolean
                         replicas:
                           default: 1
-                          description: |-
-                            Replicas is how many copies of a worker run. It is meaningless for a
-                            scheduled process — how many run at once is ConcurrencyPolicy's
-                            answer — and is ignored there rather than refused, so that changing a
-                            process's type does not require deleting a field first.
                           format: int32
                           minimum: 0
                           type: integer
                         resources:
-                          description: Resources is what one replica, or one run,
-                            asks for.
                           properties:
                             claims:
-                              description: |-
-                                Claims lists the names of resources, defined in spec.resourceClaims,
-                                that are used by this container.
-
-                                This field depends on the
-                                DynamicResourceAllocation feature gate.
-
-                                This field is immutable. It can only be set for containers.
                               items:
-                                description: ResourceClaim references one entry in
-                                  PodSpec.ResourceClaims.
                                 properties:
                                   name:
-                                    description: |-
-                                      Name must match the name of one entry in pod.spec.resourceClaims of
-                                      the Pod where this field is used. It makes that resource available
-                                      inside a container.
                                     type: string
                                   request:
-                                    description: |-
-                                      Request is the name chosen for a request in the referenced claim.
-                                      If empty, everything from the claim is made available, otherwise
-                                      only the result of this request.
                                     type: string
                                 required:
                                 - name
@@ -865,9 +341,6 @@ spec:
                                 - type: string
                                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                                 x-kubernetes-int-or-string: true
-                              description: |-
-                                Limits describes the maximum amount of compute resources allowed.
-                                More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                               type: object
                             requests:
                               additionalProperties:
@@ -876,202 +349,47 @@ spec:
                                 - type: string
                                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                                 x-kubernetes-int-or-string: true
-                              description: |-
-                                Requests describes the minimum amount of compute resources required.
-                                If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
-                                otherwise to an implementation-defined value. Requests cannot exceed Limits.
-                                More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                               type: object
                           type: object
                         schedule:
-                          description: |-
-                            Schedule is the cron expression a scheduled process runs on, in the
-                            five-field form `batch/v1` takes, interpreted in UTC. Required for a
-                            cron process and refused on a worker, both at admission.
                           type: string
                         security:
-                          description: |-
-                            Security is this workload's own security posture, merged field by
-                            field over the unit's [RuntimeSpec.Security] at the point the pod is
-                            built: a field this workload sets wins, a field it leaves unset
-                            inherits the project's (#399).
-
-                            It exists because a unit is no longer one image. Since #271 and #306 a
-                            project ships up to five, each with its own base, and #300 already
-                            treats them as five artifacts with five sets of evidence for exactly
-                            that reason — the posture was the one thing about them still assumed
-                            to be uniform. Three `node:22-slim` images ending `USER node` beside a
-                            distroless one ending `USER nonroot` cannot say that one runs as 1000
-                            and another as 65532 while there is only one number.
-
-                            **Zero-means-inherit, not zero-means-root.** Every field of
-                            [SecuritySpec] already reads that way, so a workload adds to the
-                            unit's posture or redirects it and cannot take a constraint off. A
-                            constraint only some workloads can bear is declared on those
-                            workloads rather than on the unit.
-
-                            It is written whole every reconcile, like the posture it merges over,
-                            so a withdrawn override leaves the workload the way a withdrawn
-                            posture does: back to the unit's, never to yesterday's resolution.
                           properties:
                             allowPrivilegeEscalation:
-                              description: |-
-                                AllowPrivilegeEscalation puts back the one default the platform
-                                tightens on the container. Left alone, no process in the container can
-                                gain more privileges than its parent — `no_new_privs`, which is what
-                                stops a setuid binary being a way out of the user the container runs
-                                as. An image that legitimately needs one (`sudo`, a setuid helper) says
-                                so here rather than losing it silently.
                               type: boolean
                             dropCapabilities:
-                              description: |-
-                                DropCapabilities are the Linux capabilities taken away from the
-                                containers, in the kernel's own spelling without the `CAP_` prefix —
-                                `NET_RAW`, `SYS_ADMIN` — or the single entry `ALL`.
-
-                                There is deliberately no list of capabilities to *add*. The platform
-                                drops none by default, so nothing has to be given back, and a project
-                                that could add one would be able to grant its own container more than
-                                its image asked for.
-
-                                The spelling is checked here as well as at the API, since not
-                                everything writes through the API: a capability the kernel has never
-                                heard of reaches a container that then does not start.
                               items:
                                 pattern: ^[A-Z][A-Z0-9_]*$
                                 type: string
                               type: array
                               x-kubernetes-list-type: atomic
                             fsGroup:
-                              description: |-
-                                FSGroup is the supplementary group the volumes mounted into the
-                                containers are owned by. A freshly provisioned PersistentVolume comes
-                                up owned by `root:root`, so a workload that asked to run as anybody
-                                else is handed a volume it cannot write — it starts, reads as
-                                healthy, and fails on its first write. The kubelet chowns the volume
-                                to this gid before the container starts, which is the only thing that
-                                makes the two features — this posture and a volume claim — work
-                                together.
-
-                                It is a pod-level field, not a container-level one, so it lands
-                                beside RunAsNonRoot rather than in the per-container context. Zero is
-                                the same reading RunAsUser's is: the volume's own ownership left
-                                alone, not a request to own it as gid 0.
                               format: int64
                               minimum: 0
                               type: integer
                             fsGroupChangePolicy:
-                              description: |-
-                                FSGroupChangePolicy is when the kubelet does that chown. Left alone
-                                it is Kubernetes' own default, `Always`, which walks the whole volume
-                                on every start — correct, and on a large volume slow enough to be the
-                                reason a pod takes minutes to come up. `OnRootMismatch` skips the
-                                walk when the volume's own root already has the right ownership,
-                                which is what a workload with a big persistent volume reaches for.
-
-                                The default is deliberately not moved: `OnRootMismatch` looks only at
-                                the top of the volume, so a subtree left behind by a previous uid
-                                stays unwritable and the failure arrives long after the change that
-                                caused it. That is a trade a project makes knowingly, not one the
-                                platform makes for it.
-
-                                It is meaningless without FSGroup and refused without one, rather
-                                than stored as a setting that does nothing.
                               enum:
                               - Always
                               - OnRootMismatch
                               type: string
                             readOnlyRootFilesystem:
-                              description: |-
-                                ReadOnlyRootFilesystem mounts the container's own filesystem read
-                                only. An application that writes to a path it did not declare fails
-                                on the write rather than on the next node it lands on.
-
-                                It is off by default and that is the decision: an image that writes a
-                                temporary file, a cache or a socket into its own filesystem is
-                                ordinary, and a default that broke it would break it on upgrade with
-                                no warning anywhere.
                               type: boolean
                             runAsGroup:
                               format: int64
                               minimum: 0
                               type: integer
                             runAsNonRoot:
-                              description: |-
-                                RunAsNonRoot refuses to start a container whose image would run as
-                                uid 0. The kubelet checks it before the container starts, so an image
-                                that would have run as root fails at the pod rather than three layers
-                                into whatever it did with the privilege.
                               type: boolean
                             runAsUser:
-                              description: |-
-                                RunAsUser and RunAsGroup are the uid and gid the containers run as,
-                                overriding the image's own. Zero is not "run as root": it is the
-                                image's own user, left alone — an image that must run as root already
-                                does, and saying so again here would be a setting that changed
-                                nothing.
                               format: int64
                               minimum: 0
                               type: integer
                           type: object
                         singleton:
-                          description: |-
-                            Singleton says two of this worker must never run at once.
-
-                            It is `RuntimeSpec.Singleton` for a process, and it exists because the
-                            web process is the one that least needed it. A poller moved out of the
-                            web binary into a worker — which is the arrangement that makes the web
-                            process safely scalable — would otherwise lose the guarantee it had by
-                            staying in it: a worker takes the API server's default rolling update,
-                            which at one replica surges to two copies on every rollout.
-
-                            What it does is what it does for the web process: `strategy: Recreate`
-                            on the Deployment, so the old pod stops before the new one starts. A
-                            worker is not addressed, so the gap that costs the web process a few
-                            seconds of serving costs a worker only a few seconds of not consuming.
-                            It refuses Replicas above one rather than clamping it, and it is
-                            refused on a scheduled process, whose answer to the same question is
-                            ConcurrencyPolicy.
-
-                            One replica does not imply it, and deliberately: a queue consumer at
-                            one replica is usually fine overlapping, and inferring the constraint
-                            from the count would make the count mean two things.
                           type: boolean
                         timeout:
-                          description: |-
-                            Timeout is how long one run may take before the platform stops it —
-                            a scheduled run, or a deploy task's, which is the bound on how long a
-                            deploy will wait for its migration before calling it failed.
-                            Defaults to an hour; see DefaultRunTimeout.
                           type: string
                         type:
-                          description: |-
-                            ProcessType is how one of a Project's processes runs.
-
-                            There is deliberately no `web` here. A Project's web process is
-                            `spec.runtime` — the port, the replica count and the resources of the thing
-                            with the URL — and it is singular because the URL is: an Environment
-                            publishes one hostname, one Service and one route, and a second process
-                            claiming to be the web one would have to be told which of those it got. So
-                            this list is what a Project has *besides* its web process, which is exactly
-                            the gap #78 was filed for: a queue worker and a nightly job that today have
-                            to be a second Project with a port nothing talks to.
-
-                            `service` is the third value and the one #271 added. It is the workload a
-                            monorepo has several of: an image of its own, addressed by the rest of the
-                            unit over the cluster network, and **not published**. Publishing stays the
-                            exception the project declares — `spec.runtime`, the one process with the
-                            URL — so a workload that should not be on the internet is not on it by
-                            saying nothing, rather than by remembering to turn something off.
-
-                            `task` is the fourth and the one #272 added, and it is the only one of them
-                            that is not a thing that keeps running: it is work that happens once per
-                            deploy and finishes before any of that release serves a request. The
-                            schema migration is the universal case and had nowhere to go — a readiness
-                            probe stops traffic reaching a pod that is not ready, and does nothing
-                            about the previous release's pods being retired while a migration is half
-                            applied, which is why applications end up running it from their entrypoint
-                            once per replica instead.
                           enum:
                           - worker
                           - cron
@@ -1132,15 +450,6 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                   runtime:
-                    description: |-
-                      RuntimeSpec describes how an application runs.
-
-                      The singleton rule is a refusal rather than a clamp, and deliberately: a
-                      value silently lowered reads back as a setting that did not take, and the
-                      project would go on believing it runs three. `has(self.singleton)` is the
-                      exact question for an `omitempty` bool — false is an absent key — and the
-                      replicas half has to allow an absent one too, since the CRD's own default
-                      only fills it in on a write.
                     properties:
                       args:
                         items:
@@ -1148,145 +457,48 @@ spec:
                         type: array
                         x-kubernetes-list-type: atomic
                       command:
-                        description: |-
-                          Command replaces the image's entrypoint, and Args its arguments —
-                          the same two fields a ProcessSpec has, in the same exec form: a list
-                          of words, never a shell line, for the same reason the build jobs take
-                          two containers instead of an `sh -c`.
-
-                          Plenty of programs are configured by flags rather than by environment
-                          variables, and the alternative was an entrypoint script in every
-                          project translating one into the other — which is precisely the
-                          per-project boilerplate Kitchen exists to delete.
-
-                          The `PORT` contract is untouched: a buildpacks-built image still reads
-                          it, and an image started with a command of its own is free to ignore
-                          it exactly as a Dockerfile build already could.
                         items:
                           type: string
                         type: array
                         x-kubernetes-list-type: atomic
                       health:
-                        description: |-
-                          Health is how the platform checks that the application is working.
-                          Every environment gets probes whether or not this is set — absent, they
-                          are a TCP connect to the container port on the platform's default
-                          timings — and setting it is how an application says what working means
-                          for it.
-
-                          Like the rest of RuntimeSpec it is snapshotted into the Release, so a
-                          rollback restores the check the release was running with, and previews
-                          inherit it from production.
                         properties:
                           failureThreshold:
-                            description: |-
-                              FailureThreshold is how many checks in a row have to fail before a
-                              running container is taken out of service — and, where the check is an
-                              HTTP one, restarted. Defaults to DefaultProbeFailureThreshold.
                             format: int32
                             minimum: 1
                             type: integer
                           path:
-                            description: |-
-                              Path is the HTTP path the platform asks for. A 2xx or 3xx answer is
-                              the application saying it is working.
-
-                              **Left unset, the check is a TCP connect to the port instead.** That
-                              is a weaker claim than an HTTP 200 and much better than asserting a
-                              readiness nothing established. It is deliberately not `GET /`: plenty
-                              of applications answer that before they are ready, and one that 404s
-                              there would never become Ready at all.
                             maxLength: 253
                             pattern: ^/
                             type: string
                           periodSeconds:
-                            description: |-
-                              PeriodSeconds is how often the check is made. Defaults to
-                              DefaultProbePeriodSeconds.
                             format: int32
                             minimum: 1
                             type: integer
                           port:
-                            description: |-
-                              Port the probe is made against, when it is not the port the
-                              application is published on. A separate admin or metrics listener is
-                              the usual reason.
                             format: int32
                             maximum: 65535
                             minimum: 1
                             type: integer
                           startupFailureThreshold:
-                            description: |-
-                              StartupFailureThreshold is the same count for a container that has not
-                              answered yet, and it is generous — DefaultStartupFailureThreshold
-                              checks, so a container has StartupFailureThreshold x PeriodSeconds to
-                              come up before the platform gives up on it.
-
-                              It is a separate number, and that is the whole point of a startup
-                              probe: slow startup is a legitimate state, and a liveness threshold
-                              loose enough to tolerate it is too loose to catch a wedge afterwards.
                             format: int32
                             minimum: 1
                             type: integer
                           timeoutSeconds:
-                            description: |-
-                              TimeoutSeconds is how long one check may take before it counts as a
-                              failure. Defaults to DefaultProbeTimeoutSeconds.
                             format: int32
                             minimum: 1
                             type: integer
                         type: object
                       init:
-                        description: |-
-                          Init is what the web process needs done inside the volumes it mounts
-                          before its own container starts: directories that have to exist, and
-                          configuration files seeded into the volume once (#348).
-
-                          It is here rather than on the claim because it is the *process's*
-                          requirement — an image that will not start on an empty filesystem —
-                          and it is snapshotted into the Release with the rest of the runtime,
-                          so rolling back restores what that release seeded with. Each entry
-                          names one of the volumes this workload mounts; see [VolumeInit].
                         items:
-                          description: |-
-                            VolumeInit is the preparation one workload needs done inside one of the
-                            volumes it mounts, before its own container starts.
-
-                            It names the volume claim rather than carrying absolute paths, and that is
-                            what makes the whole feature safe rather than carefully validated: every
-                            path in it is relative to that claim's mount, and the init container mounts
-                            nothing but the volumes named here and the platform's own copy of the files
-                            it seeds from. A step cannot reach out of the volume because there is
-                            nothing out there to reach.
                           properties:
                             directories:
-                              description: Directories are created inside the volume
-                                if they are not there.
                               items:
-                                description: VolumeInitDirectory is one directory
-                                  the process needs to find.
                                 properties:
                                   mode:
-                                    description: |-
-                                      Mode is the permission bits the directory is created with, in octal
-                                      and written as a string — `"0750"`. A string because the number is
-                                      octal and JSON's is not: `0750` decimal is 1356 octal, which is the
-                                      classic way a mode field means something nobody intended.
-
-                                      It applies only when the directory is created. A directory that is
-                                      already there keeps whatever mode it has, because the volume belongs
-                                      to the application from its first start onwards.
                                     pattern: ^0[0-7]{3}$
                                     type: string
                                   path:
-                                    description: |-
-                                      Path is where it goes inside the volume, relative to the claim's own
-                                      mount path: `data`, `custom_components/foo`.
-
-                                      The pattern is what makes it relative *by construction* rather than by
-                                      a check that could be forgotten: every segment starts with a letter, a
-                                      digit or an underscore, so `..`, `.` and a leading `/` are not
-                                      spellable and there is no path here that leaves the volume.
                                     maxLength: 512
                                     pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$
                                     type: string
@@ -1298,43 +510,16 @@ spec:
                               - path
                               x-kubernetes-list-type: map
                             seed:
-                              description: Seed copies configuration files into the
-                                volume, once each.
                               items:
-                                description: |-
-                                  VolumeInitSeed is a configuration file copied into the volume, and only if
-                                  the destination is not there already.
-
-                                  The source is a file of `spec.files` (#311) — the same declaration, the
-                                  same content frozen into the Release — because a config file is the thing
-                                  the platform already knows how to hold, snapshot and roll back. What is
-                                  different is where it ends up: mounted, a config file is read-only and
-                                  would shadow the volume's own copy for ever; seeded, it is written once and
-                                  is the application's from then on.
-
-                                  A file used only as a seed is a file with no `path`: it is placed in no
-                                  container and exists to be copied in here. See [ConfigFile.Path].
                                 properties:
                                   file:
-                                    description: |-
-                                      File is the name of the configuration file to copy — the key in
-                                      `spec.files`, not a path.
                                     maxLength: 253
                                     pattern: ^[-._a-zA-Z0-9]+$
                                     type: string
                                   mode:
-                                    description: |-
-                                      Mode is the permission bits the copy is created with, in octal as a
-                                      string. Applied only when the file is written, for the reason a
-                                      directory's is.
                                     pattern: ^0[0-7]{3}$
                                     type: string
                                   path:
-                                    description: |-
-                                      Path is where the copy goes inside the volume, relative to the claim's
-                                      mount path and naming the file itself: `configuration.yaml`,
-                                      `conf/app.ini`. Parent directories are created as needed, so a seed
-                                      deep in a tree does not need a `directories` entry as well.
                                     maxLength: 512
                                     pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$
                                     type: string
@@ -1347,15 +532,6 @@ spec:
                               - path
                               x-kubernetes-list-type: map
                             volume:
-                              description: |-
-                                Volume is the ResourceClaim of type `volume` this prepares, by name,
-                                and it has to be one this same workload mounts.
-
-                                A claim names the one process that mounts it (#267), so the pairing is
-                                already decided elsewhere and this only points at it. An init naming a
-                                volume this workload does not mount is refused where the two can be
-                                compared — the environment's reconcile — and says so on the
-                                environment rather than producing a pod that fails obscurely.
                               maxLength: 63
                               pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                               type: string
@@ -1371,96 +547,29 @@ spec:
                         - volume
                         x-kubernetes-list-type: map
                       notRequestDriven:
-                        description: |-
-                          NotRequestDriven says this workload does work nobody asked for.
-
-                          Scale to zero is request-driven by construction: the HTTP add-on parks
-                          an environment nobody is asking for and the interceptor brings it back
-                          on the next request to its URL. For an application that works only
-                          when asked, that is free money. An application with a background loop
-                          parked stops — and stops silently. The hole that leaves in whatever it
-                          was collecting is indistinguishable from the upstream having been
-                          down, which is worse than the pods simply being gone: the environment
-                          comes back, serves, and reports nothing wrong, while its data has a
-                          gap in it that means something it did not do.
-
-                          Setting it turns idling off for every environment of the Project —
-                          previews included, which is where it matters, since previews idle by
-                          default and a preview pointed at a real datastore will quietly write a
-                          partial record of a period it was asleep for. The Environment says so
-                          in its ScaleToZero condition rather than merely not idling.
-
-                          It lives here, on the runtime, because it describes what the workload
-                          *is* rather than what it costs — but the idling decision reads the
-                          Project's live value, not the Release's frozen copy, for exactly the
-                          reason `ScaleToZeroPolicy` is not snapshotted either: rolling back
-                          must not quietly un-park an environment, and saying "this one must not
-                          be parked" must not have to wait for a build.
                         type: boolean
                       port:
-                        description: |-
-                          Container port the application listens on, and the value of PORT in
-                          every environment.
-
-                          Left unset it is derived from the framework the build detected — 8080
-                          for a static site, 8000 for Python — and falls back to 3000 when
-                          nothing was detected. It has no default for exactly that reason: a
-                          default here would be indistinguishable from someone having chosen
-                          3000, and detection would never get to answer.
                         format: int32
                         maximum: 65535
                         minimum: 1
                         type: integer
                       previewArgs:
-                        description: |-
-                          PreviewArgs replaces Args in preview environments, and is the sibling
-                          of EnvVar.PreviewValue — the same idea for the same reason. A preview
-                          runs against a fake or a seeded data source where production runs
-                          against the real one, from the same commit and the same artifact,
-                          because the artifact is built once and never rebuilt.
-
-                          It replaces the list rather than extending it: an override that
-                          appended could not remove a flag, and removing one is half of what a
-                          preview wants. An empty list is no override, exactly as an empty
-                          PreviewValue is — the sibling is the sibling all the way down, and it
-                          is what lets an override be taken away through an API that never
-                          distinguishes an absent field from a cleared one.
                         items:
                           type: string
                         type: array
                         x-kubernetes-list-type: atomic
                       replicas:
                         default: 1
-                        description: Replica count for production environments. Previews
-                          always run 1.
                         format: int32
                         type: integer
                       resources:
-                        description: Compute resources per replica.
                         properties:
                           claims:
-                            description: |-
-                              Claims lists the names of resources, defined in spec.resourceClaims,
-                              that are used by this container.
-
-                              This field depends on the
-                              DynamicResourceAllocation feature gate.
-
-                              This field is immutable. It can only be set for containers.
                             items:
-                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
                               properties:
                                 name:
-                                  description: |-
-                                    Name must match the name of one entry in pod.spec.resourceClaims of
-                                    the Pod where this field is used. It makes that resource available
-                                    inside a container.
                                   type: string
                                 request:
-                                  description: |-
-                                    Request is the name chosen for a request in the referenced claim.
-                                    If empty, everything from the claim is made available, otherwise
-                                    only the result of this request.
                                   type: string
                               required:
                               - name
@@ -1476,9 +585,6 @@ spec:
                               - type: string
                               pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                               x-kubernetes-int-or-string: true
-                            description: |-
-                              Limits describes the maximum amount of compute resources allowed.
-                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                             type: object
                           requests:
                             additionalProperties:
@@ -1487,156 +593,41 @@ spec:
                               - type: string
                               pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                               x-kubernetes-int-or-string: true
-                            description: |-
-                              Requests describes the minimum amount of compute resources required.
-                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
-                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
-                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                             type: object
                         type: object
                       security:
-                        description: |-
-                          Security is the posture every workload of this project runs under —
-                          the web process, its workers, its services and its scheduled runs
-                          alike — unless one of them declares its own, which is
-                          [ProcessSpec.Security] and is merged over this field by field (#399).
-
-                          It was every workload's outright while a unit was one image. Since
-                          #271 and #306 a unit is up to five, each with its own base, so a
-                          single `runAsUser` across four workloads is luck rather than design;
-                          this stayed the unit's declaration and the workload's own writes over
-                          as much of it as it needs to. The web process has no [ProcessSpec], so
-                          this is its posture and always was.
-
-                          A project that declares nothing still gets [SecuritySpec]'s default,
-                          which is the platform's and not the image's. Like the rest of
-                          RuntimeSpec it is snapshotted into the Release — with the process list
-                          beside it, so a rollback restores both halves of what each workload
-                          ran under.
                         properties:
                           allowPrivilegeEscalation:
-                            description: |-
-                              AllowPrivilegeEscalation puts back the one default the platform
-                              tightens on the container. Left alone, no process in the container can
-                              gain more privileges than its parent — `no_new_privs`, which is what
-                              stops a setuid binary being a way out of the user the container runs
-                              as. An image that legitimately needs one (`sudo`, a setuid helper) says
-                              so here rather than losing it silently.
                             type: boolean
                           dropCapabilities:
-                            description: |-
-                              DropCapabilities are the Linux capabilities taken away from the
-                              containers, in the kernel's own spelling without the `CAP_` prefix —
-                              `NET_RAW`, `SYS_ADMIN` — or the single entry `ALL`.
-
-                              There is deliberately no list of capabilities to *add*. The platform
-                              drops none by default, so nothing has to be given back, and a project
-                              that could add one would be able to grant its own container more than
-                              its image asked for.
-
-                              The spelling is checked here as well as at the API, since not
-                              everything writes through the API: a capability the kernel has never
-                              heard of reaches a container that then does not start.
                             items:
                               pattern: ^[A-Z][A-Z0-9_]*$
                               type: string
                             type: array
                             x-kubernetes-list-type: atomic
                           fsGroup:
-                            description: |-
-                              FSGroup is the supplementary group the volumes mounted into the
-                              containers are owned by. A freshly provisioned PersistentVolume comes
-                              up owned by `root:root`, so a workload that asked to run as anybody
-                              else is handed a volume it cannot write — it starts, reads as
-                              healthy, and fails on its first write. The kubelet chowns the volume
-                              to this gid before the container starts, which is the only thing that
-                              makes the two features — this posture and a volume claim — work
-                              together.
-
-                              It is a pod-level field, not a container-level one, so it lands
-                              beside RunAsNonRoot rather than in the per-container context. Zero is
-                              the same reading RunAsUser's is: the volume's own ownership left
-                              alone, not a request to own it as gid 0.
                             format: int64
                             minimum: 0
                             type: integer
                           fsGroupChangePolicy:
-                            description: |-
-                              FSGroupChangePolicy is when the kubelet does that chown. Left alone
-                              it is Kubernetes' own default, `Always`, which walks the whole volume
-                              on every start — correct, and on a large volume slow enough to be the
-                              reason a pod takes minutes to come up. `OnRootMismatch` skips the
-                              walk when the volume's own root already has the right ownership,
-                              which is what a workload with a big persistent volume reaches for.
-
-                              The default is deliberately not moved: `OnRootMismatch` looks only at
-                              the top of the volume, so a subtree left behind by a previous uid
-                              stays unwritable and the failure arrives long after the change that
-                              caused it. That is a trade a project makes knowingly, not one the
-                              platform makes for it.
-
-                              It is meaningless without FSGroup and refused without one, rather
-                              than stored as a setting that does nothing.
                             enum:
                             - Always
                             - OnRootMismatch
                             type: string
                           readOnlyRootFilesystem:
-                            description: |-
-                              ReadOnlyRootFilesystem mounts the container's own filesystem read
-                              only. An application that writes to a path it did not declare fails
-                              on the write rather than on the next node it lands on.
-
-                              It is off by default and that is the decision: an image that writes a
-                              temporary file, a cache or a socket into its own filesystem is
-                              ordinary, and a default that broke it would break it on upgrade with
-                              no warning anywhere.
                             type: boolean
                           runAsGroup:
                             format: int64
                             minimum: 0
                             type: integer
                           runAsNonRoot:
-                            description: |-
-                              RunAsNonRoot refuses to start a container whose image would run as
-                              uid 0. The kubelet checks it before the container starts, so an image
-                              that would have run as root fails at the pod rather than three layers
-                              into whatever it did with the privilege.
                             type: boolean
                           runAsUser:
-                            description: |-
-                              RunAsUser and RunAsGroup are the uid and gid the containers run as,
-                              overriding the image's own. Zero is not "run as root": it is the
-                              image's own user, left alone — an image that must run as root already
-                              does, and saying so again here would be a setting that changed
-                              nothing.
                             format: int64
                             minimum: 0
                             type: integer
                         type: object
                       singleton:
-                        description: |-
-                          Singleton says two of this workload must never run at once.
-
-                          Kitchen models what an application *is* in a fair amount of detail —
-                          its criticality, its data class, its residency — and had no way to
-                          record the much simpler fact that a second copy of it is a bug. For a
-                          stateless web application it is not: a rolling update overlaps the
-                          outgoing pod and the incoming one for a few seconds and nobody
-                          notices. For an application with a poller, a scheduler or an ingest
-                          loop in the same binary as the web server, those few seconds are the
-                          loop running twice against a shared store — and duplicate rows in a
-                          table something downstream reads as a record of what happened when is
-                          not an error at the time and not obviously wrong afterwards.
-
-                          What it does is set `strategy: Recreate` on the Deployment: the old
-                          pod stops before the new one starts. The cost is a gap in serving
-                          during a deploy, which is the correct trade for a workload that cannot
-                          overlap — and the project has said so. It also refuses Replicas above
-                          one, at admission and at the API, rather than clamping it.
-
-                          Leader election stays the application's problem. Not overlapping it
-                          during a deploy the platform itself initiated is the platform's.
                         type: boolean
                     type: object
                     x-kubernetes-validations:
@@ -1646,17 +637,9 @@ spec:
                         || self.replicas <= 1'
                 type: object
               image:
-                description: |-
-                  Image reference by digest, never by tag. It is the *web* process's
-                  image, and the image every workload that declared no build of its own
-                  runs — which for a project with one workload is all of them, and is
-                  why the field is spelled as it always was.
                 minLength: 1
                 type: string
               projectRef:
-                description: |-
-                  LocalObjectReference references another Kitchen object by name within the
-                  platform namespace. Cross-namespace references are not supported in v1alpha1.
                 properties:
                   name:
                     minLength: 1
@@ -1665,68 +648,21 @@ spec:
                 - name
                 type: object
               strategy:
-                description: |-
-                  Strategy is what built that image — `dockerfile` or `buildpacks` —
-                  frozen here because it decides how every workload running it is
-                  *started*, not only how it was made.
-
-                  A Cloud Native Buildpacks image is started by its own launcher: the
-                  ENTRYPOINT is what applies the environment the buildpacks provided,
-                  PATH included, so a container command written in place of it runs in
-                  an environment no buildpack has touched and the process is not found
-                  (#440). The command is handed *to* the launcher instead, and this is
-                  how a deploy knows which of the two an image is.
-
-                  It is on the Release rather than read off the Build because the Build
-                  is retained for a while and a Release is deployed for as long as
-                  somebody may roll back to it: a rollback restores the images this
-                  release declared, and it has to start them the way they were started.
-                  Empty is a release made before this was recorded, and an image this
-                  platform acquired rather than built — both of which are started by
-                  their own entrypoint, which is what they always were.
                 enum:
                 - auto
                 - dockerfile
                 - buildpacks
                 type: string
               workloads:
-                description: |-
-                  Workloads are the images the other workloads of this unit were built
-                  to, one entry per workload that declared a build of its own (#271).
-
-                  It is the half of "one commit, one coordinated release" that the
-                  config snapshot cannot carry: the snapshot freezes what each workload
-                  *is*, and this freezes what each workload *was built to*. Both are
-                  needed for a rollback to be one — restoring a release has to bring
-                  back the exact set of images that release declared, not the set the
-                  project declares today, and a workload added since must not appear at
-                  all.
-
-                  A workload named here and absent from the snapshot's process list is
-                  nothing: the process list is what is materialized, and this only says
-                  which image each entry of it runs.
                 items:
-                  description: |-
-                    WorkloadImage is one workload's own image within a Release: which workload,
-                    and the digest reference it was built to.
                   properties:
                     image:
-                      description: |-
-                        Image reference by digest, never by tag — the same rule the Release's
-                        own image follows, for the same reason.
                       minLength: 1
                       type: string
                     name:
-                      description: Name is the process's, as the config snapshot spells
-                        it.
                       minLength: 1
                       type: string
                     strategy:
-                      description: |-
-                        Strategy is what built this workload's image, frozen for the reason
-                        the Release's own is: it decides how the workload is started (#440).
-                        Empty is a workload whose image this platform acquired rather than
-                        built, and a release made before this was recorded.
                       enum:
                       - auto
                       - dockerfile
@@ -1749,10 +685,8 @@ spec:
             - message: Release spec is immutable
               rule: self == oldSelf
           status:
-            description: ReleaseStatus defines the observed state of a Release.
             properties:
               environments:
-                description: Environments currently running this Release (informational).
                 items:
                   type: string
                 type: array
