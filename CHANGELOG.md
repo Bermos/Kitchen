@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.45.0](https://github.com/Bermos/Kitchen/compare/v0.44.0...v0.45.0) (2026-11-28)
+
+
+### Features
+
+* **api:** split instance-wide policy environments from project runtime environments ([#618](https://github.com/Bermos/Kitchen/issues/618)) ([ec8ce5b](https://github.com/Bermos/Kitchen/commit/ec8ce5bc3f721ccf4b929ba447fbd6c2b196718b))
+* **operator:** publish the bundled object store for presigned URLs ([#611](https://github.com/Bermos/Kitchen/issues/611)) ([f3f16a0](https://github.com/Bermos/Kitchen/commit/f3f16a0283164af8aa7239abe02e880d26df4138))
+* **ui:** nest settings panes in the sidebar and widen list panes ([#641](https://github.com/Bermos/Kitchen/issues/641)) ([4d07af8](https://github.com/Bermos/Kitchen/commit/4d07af8bfccb6fa9b987153b39bb86a86439d190))
+
+
+### Bug fixes
+
+* **chart:** generate CRDs without descriptions to fit Helm's release record ([#646](https://github.com/Bermos/Kitchen/issues/646)) ([655f95c](https://github.com/Bermos/Kitchen/commit/655f95cdb58ddaccec01c7cbbd3a41229bbb00b5))
+* **deps:** move OpenTelemetry to 1.47.0 for GO-2026-6974 ([#642](https://github.com/Bermos/Kitchen/issues/642)) ([4719edd](https://github.com/Bermos/Kitchen/commit/4719eddd782901a0702629fcfe9332fecf8b1456))
+* **ui:** hold a section's actions at their own width ([#615](https://github.com/Bermos/Kitchen/issues/615)) ([5753ae0](https://github.com/Bermos/Kitchen/commit/5753ae0d3959230c3e576aa36b86d19dd169c978))
+
+
+### Documentation
+
+* **spikes:** add a questionnaire for teams on their asynchronous work ([8aac046](https://github.com/Bermos/Kitchen/commit/8aac0467172937c2f31265c2936a3307adebf4bd))
+* **spikes:** make the event SDK an HTTP contract the platform delivers against and observes ([52e7baf](https://github.com/Bermos/Kitchen/commit/52e7baff7af4b1e3d95f6d52efb631541d05375d))
+* **spikes:** read the four teams' answers, and revise what the spike concluded ([0f9fdf1](https://github.com/Bermos/Kitchen/commit/0f9fdf17f0ab6087faa028e5230cafdefd8b7d99))
+* **spikes:** say what the event library is, not only what it is not ([1d264fb](https://github.com/Bermos/Kitchen/commit/1d264fb7893321d201ee7e8d939da77e8d6d9c78))
+* **spikes:** scope the findings to one persona and map the general-audience capabilities ([1ddaa27](https://github.com/Bermos/Kitchen/commit/1ddaa27ff0c8ae25dc7537c87eb7068cd42d49a7))
+* **spikes:** survey the field for event-driven applications and lay out the options ([b8047de](https://github.com/Bermos/Kitchen/commit/b8047dedaf3dc9c3f773deb2abb09414ebc92cda))
+
 ## [0.44.0](https://github.com/Bermos/Kitchen/compare/v0.43.0...v0.44.0) (2026-10-16)
 
 
