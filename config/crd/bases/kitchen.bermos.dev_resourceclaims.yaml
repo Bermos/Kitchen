@@ -30,98 +30,27 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: ResourceClaim is the Schema for the resourceclaims API.
         properties:
           apiVersion:
-            description: |-
-              APIVersion defines the versioned schema of this representation of an object.
-              Servers should convert recognized schemas to the latest internal value, and
-              may reject unrecognized values.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
             type: string
           kind:
-            description: |-
-              Kind is a string value representing the REST resource this object represents.
-              Servers may infer this from the endpoint the client submits requests to.
-              Cannot be updated.
-              In CamelCase.
-              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
             type: string
           metadata:
             type: object
           spec:
-            description: |-
-              ResourceClaimSpec is a Project's request for a provisioned resource — a
-              Postgres database from a capable Connection, or an OAuth client from the
-              platform's own identity provider.
-
-              The two rules below are written against the set of types that take no
-              Connection — ClaimTypesWithoutConnection — rather than against a named
-              exception, and the refusal names the type it refused. The set in the
-              markers is held to the table by a test, since a marker cannot read one.
             properties:
               backup:
-                description: |-
-                  Backup is the claim's backup policy: whether its resource is backed up
-                  to an object store, on what schedule, kept for how long, and where.
-                  Absent inherits the whole of it from the claim's Connection and,
-                  failing that, from the platform's own backup destination.
-
-                  It belongs to the types whose resource this platform runs itself and
-                  can therefore configure — postgres, today, through CloudNativePG. A
-                  claim of another type is refused it rather than carrying a policy
-                  nothing would act on.
                 properties:
                   destination:
-                    description: |-
-                      Destination is where this claim's backups are written. Empty takes the
-                      Connection's, and failing that the platform's own
-                      (`spec.backup.destination`) — under a prefix of this database's own, so
-                      two claims never write over each other and neither writes over the
-                      platform archive.
-
-                      The credential half is a Secret in the platform namespace, written by
-                      the API and never read back, exactly as the platform destination's is.
                     properties:
                       s3:
-                        description: |-
-                          S3Destination is a bucket at an S3-compatible store.
-
-                          The endpoint rule is the same rule notification webhooks keep, applied to
-                          the one upload that carries every credential the platform holds: an archive
-                          travelling to `http://minio.internal:9000` travels in the clear, over
-                          whatever is between this cluster and that store. It is refused at admission
-                          rather than reported afterwards, and AllowInsecureEndpoint is how an
-                          installation that means it says so.
                         properties:
                           allowInsecureEndpoint:
-                            description: |-
-                              AllowInsecureEndpoint permits an endpoint that is not `https://`.
-
-                              It exists because a store on a cluster-internal network is a real
-                              installation and not a mistake, and it is explicit for the reason
-                              every other opt-out here is: an archive going to a plaintext endpoint
-                              is every credential this platform holds on somebody else's wire, and
-                              that should be a sentence in the object rather than a silent default.
-                              The archive's own encryption is a separate decision and still applies.
                             type: boolean
                           bucket:
-                            description: |-
-                              Bucket archives are written into. It should be a bucket of its own:
-                              see the retention note below, and docs/BACKUP.md on why this bucket is
-                              the cluster's root credential store.
                             minLength: 1
                             type: string
                           credentialsSecretRef:
-                            description: |-
-                              CredentialsSecretRef names a Secret in the platform namespace holding
-                              accessKeyId and secretAccessKey. It is written by
-                              PUT /platform/backup/destination and never read back, like every other
-                              credential this API stores.
-
-                              Absent means the ambient credential chain — IRSA, EKS Pod Identity, an
-                              instance role — which is the better answer where it is available,
-                              because there is then no long-lived key anywhere to leak.
                             properties:
                               name:
                                 minLength: 1
@@ -130,41 +59,16 @@ spec:
                             - name
                             type: object
                           endpoint:
-                            description: |-
-                              Endpoint overrides AWS. This is what makes MinIO, R2, Backblaze,
-                              Wasabi, Ceph and Garage the same code path rather than five backends.
-
-                              It must be an `https://` URL. Empty is the AWS endpoint, which is
-                              https either way.
                             type: string
                           forcePathStyle:
-                            description: |-
-                              ForcePathStyle addresses the bucket as <endpoint>/<bucket> rather than
-                              <bucket>.<endpoint>. Every store that is reached by IP address or by a
-                              name with no wildcard certificate behind it needs this — MinIO in a
-                              cluster is the usual one.
                             type: boolean
                           kmsKeyId:
-                            description: KMSKeyID names the key when the encryption
-                              is aws:kms.
                             type: string
                           prefix:
-                            description: |-
-                              Prefix is the key prefix inside the bucket. Pruning only ever considers
-                              objects under it that are named like an archive this platform wrote, so
-                              a bucket somebody also keeps other things in does not lose them.
                             type: string
                           region:
-                            description: |-
-                              Region the bucket is in. Most S3-compatible stores want one even where
-                              it means nothing; us-east-1 is the conventional answer for those.
                             type: string
                           serverSideEncryption:
-                            description: |-
-                              ServerSideEncryption asks the store to encrypt the object at rest:
-                              ServerSideEncryptionAES256 or ServerSideEncryptionKMS. The archive is
-                              every credential the platform holds, so a store that can encrypt it
-                              should be told to.
                             enum:
                             - AES256
                             - aws:kms
@@ -182,9 +86,6 @@ spec:
                             || self.endpoint.startsWith(''https://'') || (has(self.allowInsecureEndpoint)
                             && self.allowInsecureEndpoint)'
                       type:
-                        description: |-
-                          Type is the kind of store. The enum lives on BackupDestinationType
-                          itself, so it is not repeated here.
                         enum:
                         - s3
                         type: string
@@ -198,49 +99,17 @@ spec:
                     - message: an s3 block belongs to a destination of type s3 alone.
                       rule: self.type == 's3' || !has(self.s3)
                   enabled:
-                    description: |-
-                      Enabled turns continuous archiving and the scheduled base backup on or
-                      off for this claim. Unset inherits: the Connection's default, and
-                      failing that the platform's — which is on wherever a destination
-                      resolves, and off with the reason on the status where none does.
-
-                      A preview's database is never backed up whatever this says. It is a
-                      fresh, empty database declaring `dataProvenance: synthetic`, and
-                      archiving one is pure cost.
                     type: boolean
                   retentionPolicy:
-                    description: |-
-                      RetentionPolicy is how long the destination keeps this database's
-                      backups and the WAL between them, in barman's own vocabulary: "30d",
-                      "4w", "6m". It is the only thing that ever deletes them — see the note
-                      on this type about backups outliving the claim.
-
-                      Empty keeps everything, which is the safe default for the same reason
-                      the platform archive's retention is: an archive costs pennies and the
-                      failure this exists to prevent is having too few of them.
                     pattern: ^[1-9][0-9]*[dwm]$
                     type: string
                   schedule:
-                    description: |-
-                      Schedule for the base backup. It is **CloudNativePG's** cron and not
-                      Kubernetes': six fields, seconds first, which is a real difference and
-                      not a footnote — "0 0 3 * * *" is three in the morning, and the
-                      five-field spelling of that is refused by the operator rather than
-                      silently read as something else. UTC, like every schedule here.
-
-                      Empty takes the Connection's, and failing that the platform's default
-                      of a nightly base backup in a quiet hour.
                     type: string
                 type: object
               config:
-                description: Provider-specific configuration, validated by the plugin.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
               connectionRef:
-                description: |-
-                  Connection with a capability matching Type (e.g. database). Required
-                  for every type that takes one, and refused on the types the platform
-                  provisions itself — see ClaimTypes.
                 properties:
                   name:
                     minLength: 1
@@ -249,12 +118,6 @@ spec:
                 - name
                 type: object
               dataClass:
-                description: |-
-                  DataClass is the sensitivity classification of the data this claim's
-                  resource holds. It may not exceed the project's own class — children
-                  narrow a classification, never widen it — which the API enforces when
-                  the claim is created. Absent means unclassified, surfaced as such and
-                  never defaulted.
                 enum:
                 - public
                 - internal
@@ -263,32 +126,11 @@ spec:
                 type: string
               deletionPolicy:
                 default: Retain
-                description: |-
-                  DeletionPolicy is what deleting the claim does to the provisioned
-                  resource. Retain is the default because a claim can own a production
-                  database: destroying data has to be opted into, never implied by
-                  removing the platform object in front of it. Preview branches and the
-                  binding Secrets are cleaned up under either policy.
-
-                  It says nothing about an oidcClient claim, whose client is always
-                  deregistered: the policy exists to protect data from a deletion nobody
-                  meant, and an OAuth client holds none — what it holds is permission to
-                  sign people in, which is the thing that must not outlive the claim.
-                  Nor about an inngest claim through Inngest Cloud, where the app record
-                  and the keys are the account's and the platform destroys nothing. It
-                  does say something about the same claim through inngestSelfHosted,
-                  where the server this platform runs keeps its state on a
-                  CloudNativePG Cluster and a Valkey of its own: Retain stops the server
-                  and keeps both, Delete destroys them and every run and queued event on
-                  them. See ClaimType.HoldsDataVia.
                 enum:
                 - Retain
                 - Delete
                 type: string
               projectRef:
-                description: |-
-                  LocalObjectReference references another Kitchen object by name within the
-                  platform namespace. Cross-namespace references are not supported in v1alpha1.
                 properties:
                   name:
                     minLength: 1
@@ -297,50 +139,14 @@ spec:
                 - name
                 type: object
               promotedRecovery:
-                description: |-
-                  PromotedRecovery names the recovery, out of Recoveries, whose database
-                  the claim binds to. Empty — the normal state — binds the instance's own
-                  database.
-
-                  It is durable desired state rather than a one-shot command: the claim
-                  binds to what this names for as long as it names it, so a reconcile
-                  that runs again does not undo the cutover. The database it displaces is
-                  **retained**, never destroyed, under the same reasoning that makes
-                  deletionPolicy Retain the default — you do not want to discover the
-                  recovery was wrong after the original is gone.
                 type: string
               recoveries:
-                description: |-
-                  Recoveries are the point-in-time recoveries asked for on this claim:
-                  each one a *sibling* database holding the claim's data as it was at a
-                  moment, created by the reconciler and listed on the status.
-
-                  Nothing is rewound and nothing is replaced by asking — which is the
-                  whole design. Neither provider can rewind a database in place, and none
-                  needs to: recovering to a sibling leaves the original untouched while
-                  somebody looks at the copy, which is the only way to find out whether
-                  the timestamp was the right one. Making the copy the claim's binding is
-                  PromotedRecovery, a second and deliberate act.
-
-                  Removing an entry discards that recovery and its data at the provider.
                 items:
-                  description: |-
-                    ClaimRecoveryRequest asks for one point-in-time recovery of the claim's
-                    resource: a sibling database holding its data as of At, under a name the
-                    claim's status and the binding Secret are keyed by.
                   properties:
                     at:
-                      description: |-
-                        At is the moment to recover to. It has to be inside the window the
-                        provider reports on the status; a moment outside it is refused by the
-                        API, and by the provider if it ever got that far.
                       format: date-time
                       type: string
                     name:
-                      description: |-
-                        Name identifies the recovery within the claim, and names its binding
-                        Secret. It is a DNS label because it ends up in object names on both
-                        sides of the platform.
                       maxLength: 40
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
@@ -350,12 +156,6 @@ spec:
                   type: object
                 type: array
               type:
-                description: |-
-                  Kind of resource requested. It is immutable: the type decides who
-                  provisions the resource and what the binding Secret holds, so changing
-                  it on a bound claim would leave a database behind while the
-                  application's environment quietly started reading OAuth credentials
-                  out of the same keys. Ask for the other one and delete this.
                 enum:
                 - postgres
                 - oidcClient
@@ -398,22 +198,10 @@ spec:
                 its own backups of, so a policy here would be a promise nothing keeps.'''
               rule: '!has(self.backup) || self.type == ''postgres'''
           status:
-            description: ResourceClaimStatus defines the observed state of a ResourceClaim.
             properties:
               backup:
-                description: |-
-                  Backup is what is actually happening to this claim's backups: the
-                  policy in force, when one last succeeded, the first moment the
-                  destination can still reconstruct, and whether continuous archiving is
-                  healthy. Absent on a claim of a type nothing backs up.
                 properties:
                   archiving:
-                    description: |-
-                      Archiving is whether WAL is reaching the destination between base
-                      backups, and ArchivingMessage the database's own account of it. A base
-                      backup whose WAL is not archiving recovers to the base backup and no
-                      further, which is the failure worth surfacing rather than reporting a
-                      green schedule.
                     enum:
                     - healthy
                     - failing
@@ -424,105 +212,41 @@ spec:
                   destination:
                     type: string
                   enabled:
-                    description: |-
-                      Enabled is whether the platform is configuring backups for this claim,
-                      after the claim, its Connection and the platform have all been read.
                     type: boolean
                   firstRecoverablePoint:
-                    description: |-
-                      FirstRecoverablePoint is the oldest moment this database can still be
-                      reconstructed to from what is at the destination. It moves forward as
-                      retention prunes and it is empty until the first base backup has been
-                      taken and read back by the database's own operator.
-
-                      It is also the seam point-in-time recovery for this provider (#247)
-                      binds to: this timestamp is the earliest edge of the window a recovery
-                      picker would offer.
                     format: date-time
                     type: string
                   lastBackup:
-                    description: |-
-                      LastBackup is when a base backup last succeeded, and LastFailure when
-                      one last failed — both as the database's own operator reports them.
                     format: date-time
                     type: string
                   lastFailure:
                     format: date-time
                     type: string
                   providerManaged:
-                    description: |-
-                      ProviderManaged is true where the provider keeps its own backups and
-                      the platform configures nothing — a Neon claim, whose point-in-time
-                      history is inherent to its storage. Reason carries the provider's own
-                      sentence about it.
-
-                      It is the honest third state between "backed up by us" and "not backed
-                      up": such a claim is protected, by somebody else, and a screen that
-                      showed it as unprotected would be wrong.
                     type: boolean
                   reason:
-                    description: |-
-                      Reason says why the state above is what it is, in the words that name
-                      the fix: which destination is missing, which route configures one, or
-                      why this claim's database is not one the platform writes to.
                     type: string
                   retentionPolicy:
                     type: string
                   schedule:
-                    description: |-
-                      Schedule, RetentionPolicy and Destination are the policy in force after
-                      the claim, the Connection and the platform have been resolved — echoed
-                      so a reader does not have to compute the inheritance themselves.
-                      Destination is described and never its credential: "s3://bucket/prefix".
                     type: string
                 type: object
               branches:
-                description: |-
-                  Branches are the provider-side branches created for preview
-                  Environments, torn down with them.
                 items:
-                  description: |-
-                    ClaimBranch records one provider-side resource the claim created for a
-                    preview Environment — a database branch, a preview's own bucket — and the
-                    Secret its binding was written into.
-                    ClaimBranch records one provider-side branch the claim created for a
-                    preview Environment — a database branch, an Inngest branch environment —
-                    and the Secret its binding was written into.
                   properties:
                     environment:
-                      description: Environment is the preview Environment the branch
-                        belongs to.
                       type: string
                     id:
-                      description: ID is the provider-side branch identifier.
                       type: string
                     idle:
-                      description: |-
-                        Idle says this branch is parked because the preview reading it is:
-                        the provider has been asked to take it down to no compute, and will
-                        be asked to bring it back when the preview wakes (#294).
-
-                        The data is untouched either way — idling a branch is not deleting
-                        it, and a preview that wakes finds what it left. A provider whose
-                        declaration says it cannot idle never sets this.
                       type: boolean
                     provenance:
-                      description: |-
-                        Provenance is the provider's declaration of what this branch's data
-                        derives from — production for a branch of a production database,
-                        however cheap the copy. Empty means the provider declared nothing.
-                        It is per-branch because it is the branch, not the primary, that a
-                        preview's workload reads, and the policy engine judges the preview on
-                        exactly this value.
                       enum:
                       - production
                       - masked
                       - synthetic
                       type: string
                     secretName:
-                      description: |-
-                        SecretName is the per-environment binding Secret in the project
-                        namespace.
                       type: string
                   required:
                   - environment
@@ -531,62 +255,32 @@ spec:
                   type: object
                 type: array
               canIdle:
-                description: |-
-                  CanIdle is the provider's declaration that a preview's own resource
-                  parks when the preview does: the platform asks it for no compute while
-                  the environment is idle and asks for it back on wake, so an open pull
-                  request nobody is looking at costs storage rather than a running
-                  database (#294).
-
-                  False is the honest answer for a provider with nothing to park — a
-                  bucket, an OAuth client — and for one that parks itself. The reason
-                  beside it says which.
                 type: boolean
               conditions:
                 items:
-                  description: Condition contains details for one aspect of the current
-                    state of this API Resource.
                   properties:
                     lastTransitionTime:
-                      description: |-
-                        lastTransitionTime is the last time the condition transitioned from one status to another.
-                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
                       format: date-time
                       type: string
                     message:
-                      description: |-
-                        message is a human readable message indicating details about the transition.
-                        This may be an empty string.
                       maxLength: 32768
                       type: string
                     observedGeneration:
-                      description: |-
-                        observedGeneration represents the .metadata.generation that the condition was set based upon.
-                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
-                        with respect to the current state of the instance.
                       format: int64
                       minimum: 0
                       type: integer
                     reason:
-                      description: |-
-                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
-                        Producers of specific condition types may define expected values and meanings for this field,
-                        and whether the values are considered a guaranteed API.
-                        The value should be a CamelCase string.
-                        This field may not be empty.
                       maxLength: 1024
                       minLength: 1
                       pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
                       type: string
                     status:
-                      description: status of the condition, one of True, False, Unknown.
                       enum:
                       - "True"
                       - "False"
                       - Unknown
                       type: string
                     type:
-                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
                       maxLength: 316
                       pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
                       type: string
@@ -599,65 +293,22 @@ spec:
                   type: object
                 type: array
               dataProvenance:
-                description: |-
-                  DataProvenance is the provider's declaration of what the provisioned
-                  data derives from: production, masked or synthetic. Empty means the
-                  provider declared nothing (undeclared) — surfaced as such, and treated
-                  by policy as the worst case rather than as clean. It is a declaration
-                  the platform records and attests (a signed
-                  kitchen.bermos.dev DataClass/v1 statement), never something it
-                  inspects the data to establish.
                 enum:
                 - production
                 - masked
                 - synthetic
                 type: string
               forcesRecreate:
-                description: |-
-                  ForcesRecreate is the provider's declaration that what it provisions
-                  can be attached to one pod at a time, so the workload reading it is
-                  deployed by recreation — stopped, then started — with a gap in serving
-                  on every deploy. The environment reconciler reads it and sets the
-                  strategy.
                 type: boolean
               idleReason:
-                description: |-
-                  IdleReason is the provider's own sentence about the field above: what
-                  it does when a preview idles, or why it does nothing. It is what the
-                  claim's screen and `kitchen` show, so that "this preview's database is
-                  still running" is a statement somebody can read rather than infer.
                 type: string
               instanceID:
-                description: |-
-                  InstanceID is the provider-side identifier of the provisioned resource,
-                  opaque to the platform. It is what deprovisioning and branch operations
-                  address.
                 type: string
               instanceName:
-                description: |-
-                  InstanceName is what the provider calls the provisioned resource: the
-                  database, bucket or cache instance's own name at the provider, which
-                  is what a later reconcile finds it again by.
-
-                  It is recorded because the name is not a constant. A resource
-                  provisioned before names carried the project (kitchen-<claim>) keeps
-                  that name for as long as the claim is bound to it — renaming it would
-                  leave its data behind and hand the application an empty one — while
-                  anything provisioned since is kitchen-<project>-<claim>, which is what
-                  stops one project's claim adopting another project's retained data.
-                  Empty on a claim that has never bound, and on one bound by an operator
-                  old enough not to have written it, which reads as the unqualified
-                  name.
                 type: string
               keepsPodsRunning:
-                description: |-
-                  KeepsPodsRunning is the provider's declaration that this claim's
-                  binding holds the workload up — a worker holding an outbound
-                  connection, say — so no environment reading it idles to zero. The
-                  environment reconciler reads it and says so on the environment.
                 type: boolean
               phase:
-                description: ClaimPhase is the coarse lifecycle summary of a ResourceClaim.
                 enum:
                 - Pending
                 - PendingApproval
@@ -665,14 +316,6 @@ spec:
                 - Failed
                 type: string
               previewMode:
-                description: |-
-                  PreviewMode is what a preview Environment of the claim's project binds
-                  to, as the reconciler resolved it from the provider's declaration and
-                  the claim's own choice: branch, fresh, shared or none. It is written
-                  here rather than read off the provider each time because it is the
-                  fact a preview's workload, the policy engine and the screen all act
-                  on, and they should act on one answer. Empty until the claim has been
-                  reconciled by an operator that declares.
                 enum:
                 - branch
                 - fresh
@@ -680,60 +323,23 @@ spec:
                 - none
                 type: string
               previewReason:
-                description: |-
-                  PreviewReason is why previews bind nothing, when PreviewMode is none,
-                  and the sentence behind the mode otherwise — the provider's own words
-                  about what a preview gets.
                 type: string
               recovery:
-                description: |-
-                  Recovery is what the claim can be recovered to and what has been
-                  recovered: the window the provider reports, the siblings, and anything
-                  a promote displaced. Absent on a claim of a type nothing recovers.
                 properties:
                   available:
-                    description: |-
-                      Available says whether this claim can be recovered at all: its
-                      provider implements point-in-time recovery *and* reports a window with
-                      something in it. False is a complete answer — Reason says which of the
-                      two it is.
                     type: boolean
                   reason:
-                    description: |-
-                      Reason is why recovery is unavailable, or the sentence behind an
-                      available one. It is the provider's own account rather than the
-                      platform's guess: "cnpg cannot recover to a point in time until its
-                      backup policy exists" reads differently from "this provider keeps no
-                      history", and both are true of different claims.
                     type: string
                   recoveries:
-                    description: |-
-                      Recoveries are the siblings this claim has recovered, newest request
-                      last, each with the moment it holds and the Secret its binding was
-                      written into.
                     items:
-                      description: |-
-                        ClaimRecovery is one recovered sibling database: what it holds, where its
-                        binding was written, and what the provider declared about it.
                       properties:
                         at:
-                          description: At is the moment this database holds the claim's
-                            data as of.
                           format: date-time
                           type: string
                         createdAt:
-                          description: |-
-                            CreatedAt is when the platform first recorded this recovery, which is
-                            not the moment it holds: At is.
                           format: date-time
                           type: string
                         dataClass:
-                          description: |-
-                            DataClass is the class the recovery inherits from the claim. A
-                            recovery creates a new place the same data lives, so it carries the
-                            same classification; it is recorded here rather than read off the
-                            claim so that a claim reclassified later does not rewrite what a
-                            recovery was made under.
                           enum:
                           - public
                           - internal
@@ -741,48 +347,27 @@ spec:
                           - strictlyConfidential
                           type: string
                         id:
-                          description: |-
-                            ID is the provider-side identifier of the recovered database, opaque
-                            like every other the platform records.
                           type: string
                         message:
                           type: string
                         name:
-                          description: Name is the claim-scoped name the recovery
-                            was asked for under.
                           type: string
                         phase:
-                          description: |-
-                            Phase is Pending while the provider is making it, Ready once its
-                            binding is written, Failed when the provider refused. Message carries
-                            the provider's own words.
                           enum:
                           - Pending
                           - Ready
                           - Failed
                           type: string
                         promotedAt:
-                          description: |-
-                            PromotedAt is when this recovery became the claim's binding. Absent on
-                            every recovery nobody promoted, which is most of them.
                           format: date-time
                           type: string
                         provenance:
-                          description: |-
-                            Provenance is the provider's declaration of what the recovered data
-                            derives from. A point-in-time recovery of a production database is
-                            production data at an earlier moment, so it is production — correct by
-                            construction rather than by policy.
                           enum:
                           - production
                           - masked
                           - synthetic
                           type: string
                         secretName:
-                          description: |-
-                            SecretName is the recovery's own binding Secret in the application
-                            namespace — a second address for the same application's data, which is
-                            what makes looking at the copy possible before anything is promoted.
                           type: string
                       required:
                       - at
@@ -790,33 +375,16 @@ spec:
                       type: object
                     type: array
                   retained:
-                    description: |-
-                      Retained are the databases a promote displaced and did not destroy.
-                      Reaping one is a separate deliberate act — the platform never does it
-                      on its own, because a promote is exactly the moment somebody might
-                      have chosen the wrong timestamp.
                     items:
-                      description: ClaimRetainedDatabase is a database a promote displaced
-                        and left behind.
                       properties:
                         at:
-                          description: At is when the promote happened.
                           format: date-time
                           type: string
                         displacedBy:
-                          description: DisplacedBy is the recovery that took its place.
                           type: string
                         id:
-                          description: |-
-                            ID is the provider-side identifier of the retained database, where the
-                            platform has one to record.
                           type: string
                         recovery:
-                          description: |-
-                            Recovery is the recovery whose database was displaced, empty when what
-                            was displaced was the instance's own database — the one the claim was
-                            bound to before anything was ever promoted, which is still there under
-                            the instance's name.
                           type: string
                       required:
                       - at
@@ -824,26 +392,14 @@ spec:
                       type: object
                     type: array
                   window:
-                    description: |-
-                      Window is how far back the provider can actually reach. Absent where
-                      the provider cannot say — which is not the same as a window of zero
-                      length, and is surfaced as the absence it is.
                     properties:
                       earliest:
-                        description: Earliest is the oldest moment the provider can
-                          still reach.
                         format: date-time
                         type: string
                       latest:
-                        description: |-
-                          Latest is the newest — now, for a provider whose history is continuous
-                          up to the present.
                         format: date-time
                         type: string
                       observedAt:
-                        description: |-
-                          ObservedAt is when the window was read. A window is a moving pair of
-                          timestamps, and one read ten minutes ago has already slid.
                         format: date-time
                         type: string
                     required:
@@ -855,53 +411,17 @@ spec:
                 - available
                 type: object
               redirectURIs:
-                description: |-
-                  RedirectURIs is the redirect list an oidcClient claim's client is
-                  registered with, as the operator last wrote it. It is what a reconcile
-                  compares the project's environment URLs against, so that a preview
-                  appearing costs one call to the issuer and a reconcile that changes
-                  nothing costs none.
                 items:
                   type: string
                 type: array
               residency:
-                description: |-
-                  Residency is where the provisioned resource actually is, as the
-                  provider reported it — a Neon region id, for the provider that ships.
-                  It is recorded from the provider's answer rather than from anything
-                  declared, which is what makes it the placement of record: an
-                  environment's residency says where data is meant to be, this says
-                  where this resource's data is. Empty when the provider reports no
-                  placement, and read as "unknown" by the inventory rather than
-                  defaulted.
                 type: string
               secretName:
-                description: |-
-                  Secret in the project namespace holding the binding keys
-                  (url, host, password, ...), per environment where applicable.
                 type: string
               service:
-                description: |-
-                  Service is what a service claim resolved for each class of consumer
-                  environment (#494): which environment of the provider a preview, a
-                  stage and production each reach, or why they reach nothing. Absent on
-                  every other type.
                 properties:
                   bindings:
-                    description: |-
-                      Bindings is one row per class of consumer environment, in the
-                      platform's own order.
                     items:
-                      description: |-
-                        ClaimServiceBinding is what one class of the consumer's environments
-                        reaches through this binding (#494): a preview of the consumer, a stage of
-                        it, or its production.
-
-                        One entry per class, always all three, whether the class resolved or not —
-                        which is what makes the status the answer to "what does my preview reach",
-                        rather than a list somebody has to notice the absence of a row in. A class
-                        that resolved carries the environment and the Secret; a class that did not
-                        carries the reason and nothing else.
                       properties:
                         consumer:
                           allOf:
@@ -913,18 +433,8 @@ spec:
                             - production
                             - stage
                             - preview
-                          description: |-
-                            Consumer is the class of the consumer's environment this row is
-                            about.
                           type: string
                         dataClass:
-                          description: |-
-                            DataClass is the provider environment's rating as it stood when this
-                            resolved. It is recorded rather than looked up again because it is
-                            what the *consumer's* environment is compared against before it reads
-                            the binding: an environment rated above what it is calling does not
-                            read it, through the same comparison every other data-class refusal
-                            makes.
                           enum:
                           - public
                           - internal
@@ -932,82 +442,34 @@ spec:
                           - strictlyConfidential
                           type: string
                         environment:
-                          description: |-
-                            Environment is which environment of the *providing* project this
-                            class reaches, empty when the class reaches nothing.
                           type: string
                         host:
-                          description: |-
-                            Host is the address behind that Secret, repeated here because a
-                            status that says only "there is a Secret" cannot answer what a
-                            preview reaches without reading one.
                           type: string
                         reason:
-                          description: |-
-                            Reason is why this class reaches nothing, in the words that name what
-                            would permit it. Empty on a class that resolved.
                           type: string
                         secretName:
-                          description: |-
-                            SecretName is the binding Secret this class's workloads read their
-                            address out of, in the consumer's own application namespace. Empty
-                            when the class reaches nothing.
                           type: string
                       required:
                       - consumer
                       type: object
                     type: array
                   grant:
-                    description: |-
-                      Grant is the providing project's answer to this claim: whether it may
-                      bind at all (#495).
-
-                      Absent on a claim nobody has had to answer for and that bound nothing
-                      on the strength of an open door either: a project binding its own
-                      `request` offering, which asks nobody, and a claim written before this
-                      operator. A claim on an **open** offering does carry one — recorded
-                      with Open set the moment it binds, including a project's own — because
-                      that record is what keeps it binding if the offering is closed later.
                     properties:
                       decidedAt:
                         format: date-time
                         type: string
                       decidedBy:
-                        description: |-
-                          DecidedBy is the admin of the *providing* project who approved or
-                          denied it, and DecidedAt is when. Both are empty on a request nobody
-                          has answered, and on an approval Open explains instead.
                         type: string
                       open:
-                        description: |-
-                          Open records an approval nobody made: the offering was open to every
-                          project on the platform when this claim bound, so no request was ever
-                          put to anybody.
-
-                          It is written down rather than inferred because of what happens next.
-                          An offering moved from `open` to `request` must not break the
-                          bindings it already has — the projects reading it did nothing — so
-                          this is the record that says the binding was admitted before the door
-                          closed. Closing it freezes *new* consumers; the ones already through
-                          are withdrawn one at a time, deliberately, by denying them.
                         type: boolean
                       reason:
-                        description: |-
-                          Reason is the decision's own words, required of a denial because a
-                          refusal the consumer cannot account for is a support ticket. Empty on
-                          a request nobody has answered.
                         type: string
                       requestedAt:
                         format: date-time
                         type: string
                       requestedBy:
-                        description: |-
-                          RequestedBy is the account whose claim asked, as the API knew them,
-                          and RequestedAt is when they last asked — a denied request asked
-                          again moves both.
                         type: string
                       state:
-                        description: State is requested, approved or denied.
                         enum:
                         - requested
                         - approved
@@ -1018,21 +480,8 @@ spec:
                     type: object
                 type: object
               volume:
-                description: |-
-                  Volume is what a volume claim materialized, and empty for every other
-                  type: a volume claim binds to a mount rather than to a Secret, so
-                  SecretName stays empty on it and this is where the environment
-                  reconciler reads what to mount.
                 properties:
                   accessMode:
-                    description: |-
-                      AccessMode is how the volume is mounted: for a provisioned volume
-                      what the StorageClass was detected to support, and for a bound one
-                      what the claim declared. ReadWriteOnce caps the process at one
-                      replica and forces a recreate on every deploy; ReadOnlyMany and
-                      ReadWriteMany lift both. For a provisioned volume it is detected from
-                      the class's provisioner and its annotations, never assumed;
-                      AccessModeReason says what decided it either way.
                     enum:
                     - ReadOnlyMany
                     - ReadWriteOnce
@@ -1041,87 +490,38 @@ spec:
                   accessModeReason:
                     type: string
                   bound:
-                    description: |-
-                      Bound is the volume a bound claim mounts, once the reconciler has
-                      found it. Empty for a provisioned volume, and for a bound claim that
-                      has not resolved yet — a claim naming a volume the cluster does not
-                      have is Failed with the name it could not find.
                     properties:
                       capacity:
                         type: string
                       identity:
-                        description: |-
-                          Identity is what the volume points at — "nfs://nas.lan/export/media",
-                          "csi://driver/handle" — which is what tells two PersistentVolumes
-                          serving one export apart from two serving different ones. Two claims
-                          that would write the same identity are the refusal this exists for.
                         type: string
                       named:
-                        description: |-
-                          Named is what the claim named to get here: the PersistentVolume's own
-                          name, or the PersistentVolumeClaim whose volume it is.
                         type: string
                       persistentVolume:
-                        description: |-
-                          PersistentVolume is the volume itself, and Capacity what it holds —
-                          reported rather than asked for, since the platform did not make it.
                         type: string
                       sharedWith:
-                        description: |-
-                          SharedWith are the other claims mounting the same volume, as
-                          "project/claim", every one of them a reader. It is on the status
-                          because sharing a filesystem between projects is the kind of fact
-                          that must not have to be discovered: whoever is looking at this claim
-                          can see who else is holding the same data.
                         items:
                           type: string
                         type: array
                       writable:
-                        description: |-
-                          Writable says this claim's process may change what is on the volume,
-                          which follows from the declared access mode. At most one claim in the
-                          cluster is writable for a given Identity.
                         type: boolean
                     required:
                     - persistentVolume
                     type: object
                   claimName:
-                    description: |-
-                      ClaimName is the production PersistentVolumeClaim, in the project's
-                      application namespace.
                     type: string
                   mountPath:
                     type: string
                   persistentVolume:
-                    description: |-
-                      PersistentVolume is the PersistentVolume the production claim is
-                      bound to, once it is. Under deletionPolicy Retain the reconciler
-                      patches that volume's reclaim policy to Retain and labels it with the
-                      claim, which is what lets it outlive the application namespace — and
-                      what a later claim of the same name re-binds to.
                     type: string
                   previews:
-                    description: |-
-                      Previews are the per-preview PersistentVolumeClaims, one per live
-                      preview Environment, each fresh and empty, torn down with the
-                      preview.
                     items:
-                      description: ClaimPreviewVolume is one preview Environment's
-                        own volume.
                       properties:
                         claimName:
-                          description: ClaimName is the PersistentVolumeClaim in the
-                            application namespace.
                           type: string
                         environment:
-                          description: Environment is the preview Environment the
-                            volume belongs to.
                           type: string
                         provenance:
-                          description: |-
-                            Provenance is what the volume's data derives from: synthetic, always,
-                            because a preview's volume is created empty and never copied from
-                            production.
                           enum:
                           - production
                           - masked
@@ -1133,11 +533,6 @@ spec:
                       type: object
                     type: array
                   process:
-                    description: |-
-                      Process is the project's process that mounts the volume ("web" for
-                      the web process), and MountPath where it appears in its container.
-                      Both echo the claim's config, so a reader of the status does not have
-                      to decode spec.config to know what the environment reconciler does.
                     type: string
                   source:
                     allOf:
@@ -1147,17 +542,8 @@ spec:
                     - enum:
                       - provision
                       - bind
-                    description: |-
-                      Source is where the volume came from — provision or bind — echoed
-                      from the claim so that every reader of the status knows which of the
-                      two shapes below it is looking at without decoding spec.config.
                     type: string
                   storageClass:
-                    description: |-
-                      StorageClass is the class the volume was actually cut from: the one
-                      the claim named, or the cluster's default at the time. A bound volume
-                      reports the class it carries, where it carries one, and nothing where
-                      it does not — a statically written PersistentVolume usually has none.
                     type: string
                 required:
                 - accessMode

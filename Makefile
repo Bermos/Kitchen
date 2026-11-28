@@ -56,9 +56,16 @@ help: ## Display this help.
 # generate and verify targets cannot disagree about where it lives.
 UI_POLICY ?= ui/src/lib/policy.generated.ts
 
+# CRDs are generated without field descriptions. The chart ships them as
+# templates, so each one is stored twice in Helm's release record (once as the
+# template, once in the rendered manifest), and that record is a single Secret
+# Kubernetes caps at 1 MiB. With descriptions it had reached 1.04 MB and the
+# next chart change failed `helm install` outright ("data: Too long"). Nothing
+# reads the descriptions: the API and the dashboard are the interface, and the
+# Go types under api/ remain the documentation of every field.
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
-	$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	$(CONTROLLER_GEN) rbac:roleName=manager-role crd:maxDescLen=0 webhook paths="./..." output:crd:artifacts:config=config/crd/bases
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
