@@ -17,6 +17,7 @@ limitations under the License.
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -94,18 +95,39 @@ func (s *Server) createAcquisition(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// What this acquisition follows. Naming a digest is following that
-	// digest — the record says what was actually taken, not what the project
-	// happens to declare — and naming nothing follows the project's own
-	// reference.
+	build, reference := s.acquisitionBuild(ctx, project, digest)
+	if !s.recorded(w, req, acquisitionTransition(project, build, reference, digest)) {
+		return
+	}
+	if err := s.Client.Create(ctx, build); err != nil {
+		s.writeError(w, err)
+		return
+	}
+	caller, _ := CallerFrom(ctx)
+	s.log().Info("acquisition requested through the api",
+		"project", project.Name, "build", build.Name, "reference", reference, "caller", callerName(caller))
+	// 202: the platform has taken the request, and what answers it is the
+	// operator resolving the digest and producing a Release. The Build is
+	// where that answer lands, which is why it is the body.
+	writeJSON(w, http.StatusAccepted, newBuildView(build, s.sourceLinker().forProject(ctx, project)))
+}
+
+// acquisitionBuild is the Build an acquisition somebody asked for is, and the
+// reference it follows. Naming a digest is following that digest — the record
+// says what was actually taken, not what the project happens to declare — and
+// naming nothing follows the project's own reference.
+func (s *Server) acquisitionBuild(
+	ctx context.Context,
+	project *kitchenv1alpha1.Project,
+	digest string,
+) (*kitchenv1alpha1.Build, string) {
 	image := project.Spec.Source.ImageSource()
 	reference := image.Reference()
 	if digest != "" {
 		reference = image.Repository + "@" + digest
 	}
-
 	caller, _ := CallerFrom(ctx)
-	build := &kitchenv1alpha1.Build{
+	return &kitchenv1alpha1.Build{
 		ObjectMeta: metav1.ObjectMeta{
 			// Generated, like a rebuild's and for the same reason: who asked
 			// for what, and when, is the point of the record. The poll's
@@ -124,8 +146,17 @@ func (s *Server) createAcquisition(w http.ResponseWriter, req *http.Request) {
 				Trigger:   kitchenv1alpha1.AcquisitionRequested,
 			},
 		},
-	}
-	if !s.recorded(w, req, audit.Transition{
+	}, reference
+}
+
+// acquisitionTransition is the record an acquisition somebody asked for
+// leaves, whichever route asked.
+func acquisitionTransition(
+	project *kitchenv1alpha1.Project,
+	build *kitchenv1alpha1.Build,
+	reference, digest string,
+) audit.Transition {
+	return audit.Transition{
 		Object:    build,
 		Kind:      audit.KindBuild,
 		Operation: clickhouse.AuditCreate,
@@ -133,17 +164,29 @@ func (s *Server) createAcquisition(w http.ResponseWriter, req *http.Request) {
 		Project:   project.Name,
 		Reason:    fmt.Sprintf("an acquisition of %s was requested", reference),
 		Details:   map[string]any{"reference": reference, "digest": digest},
-	}) {
-		return
+	}
+}
+
+// startAcquisition creates an acquisition on behalf of a route that has
+// already answered for something else — a settings PATCH that changed the
+// image's version — and so reports a refusal rather than writing one. The
+// audit log is still fail-closed: an acquisition it cannot record is not
+// created.
+func (s *Server) startAcquisition(
+	req *http.Request,
+	project *kitchenv1alpha1.Project,
+	digest string,
+) (*kitchenv1alpha1.Build, error) {
+	ctx := req.Context()
+	build, reference := s.acquisitionBuild(ctx, project, digest)
+	transition := acquisitionTransition(project, build, reference, digest)
+	caller, _ := CallerFrom(ctx)
+	transition.Actor = callerName(caller)
+	if err := s.Audit.Record(ctx, transition); err != nil {
+		return nil, fmt.Errorf("the audit log could not record it: %w", err)
 	}
 	if err := s.Client.Create(ctx, build); err != nil {
-		s.writeError(w, err)
-		return
+		return nil, err
 	}
-	s.log().Info("acquisition requested through the api",
-		"project", project.Name, "build", build.Name, "reference", reference, "caller", callerName(caller))
-	// 202: the platform has taken the request, and what answers it is the
-	// operator resolving the digest and producing a Release. The Build is
-	// where that answer lands, which is why it is the body.
-	writeJSON(w, http.StatusAccepted, newBuildView(build, s.sourceLinker().forProject(ctx, project)))
+	return build, nil
 }

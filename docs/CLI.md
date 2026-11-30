@@ -1001,6 +1001,15 @@ what was followed, what arrived and what it replaced — so `kitchen builds`
 lists a vendored update the way it lists a commit. Rolling one back is
 `kitchen rollback`, unchanged.
 
+A tag that never moves — `2026.9.1` rather than `stable` — is upgraded by
+changing the version, which is a project setting and so goes through
+`kitchen api` like the rest of them. It acquires the new version in the same
+request, and rolling it back is `kitchen rollback` again:
+
+```sh
+kitchen api PATCH /projects/home-assistant --data '{"image":{"tag":"2026.11.3"}}'
+```
+
 `build.dockerfileTarget` on such a workload is which stage of its Dockerfile to
 ship — the per-workload counterpart of `--dockerfile-target` on `kitchen
 projects create`, and it goes through `kitchen api` for the same reason the

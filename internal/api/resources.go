@@ -853,6 +853,55 @@ type patchProjectRequest struct {
 	// may bind is refused, because a grant anybody with push access could
 	// widen is not a grant.
 	Offers *[]offeringRequest `json:"offers,omitempty"`
+	// Image is which version of the web process's image this project runs,
+	// on a project whose source is an image somebody else published. It is
+	// how a vendored project is upgraded — a security release, a new
+	// minor — and the only way a pinned one moves at all.
+	//
+	// The version is replaced as a pair: `tag` and `digest` are what is
+	// sent, and one left out is cleared, because a tag kept beside a new
+	// digest would be the strictest form ("this tag, and it must still be
+	// this content") asserting something nobody said. `repository` may be
+	// left out, keeping the one the project has. The pull credential and the
+	// signature expectation are not on this request and keep what they are.
+	//
+	// The change starts an acquisition at once rather than waiting out the
+	// digest poll's interval, and reaches the environments the way every
+	// acquisition does: as a new Release, rolled out and rolled back like any
+	// other.
+	Image *imageVersionRequest `json:"image,omitempty"`
+}
+
+// imageVersionRequest is the version half of a vendored image — see
+// patchProjectRequest.Image.
+type imageVersionRequest struct {
+	Repository *string `json:"repository,omitempty"`
+	Tag        string  `json:"tag,omitempty"`
+	Digest     string  `json:"digest,omitempty"`
+}
+
+// applyImageVersion writes a requested version onto a vendored project's web
+// image, validated by the same function a project's creation is. It answers
+// whether the reference the platform follows moved, which is what decides
+// whether the change is worth an acquisition.
+func applyImageVersion(project *kitchenv1alpha1.Project, request imageVersionRequest) (bool, error) {
+	current := project.Spec.Source.ImageSource()
+	asked := appconfig.Image{
+		Repository: current.Repository,
+		Tag:        request.Tag,
+		Digest:     request.Digest,
+	}
+	if request.Repository != nil {
+		asked.Repository = *request.Repository
+	}
+	validated, err := appconfig.ImageSource("image", asked)
+	if err != nil {
+		return false, err
+	}
+	next := project.Spec.Source.Image.DeepCopy()
+	next.Repository, next.Tag, next.Digest = validated.Repository, validated.Tag, validated.Digest
+	project.Spec.Source.Image = next
+	return next.Reference() != current.Reference(), nil
 }
 
 // fileRequest and the validation behind it live in internal/appconfig, for
@@ -1389,6 +1438,13 @@ func refusedRepositorySettings(
 	w http.ResponseWriter, project *kitchenv1alpha1.Project, body patchProjectRequest,
 ) bool {
 	if project.Spec.Source.HasRepository() {
+		if body.Image != nil {
+			badRequest(w, "project %q is built from %s, so it has no image to change: what it runs is "+
+				"whatever its commits build. A workload that runs an image somebody else published "+
+				"declares it on its entry of `processes`",
+				project.Name, project.Spec.Source.GitSource().Repo)
+			return true
+		}
 		return false
 	}
 	if body.ProductionBranch != nil || body.RequirePullRequest != nil || body.PreviewsForks != nil {
@@ -1523,6 +1579,16 @@ func (s *Server) patchProject(w http.ResponseWriter, req *http.Request) {
 		badRequest(w, "%s", err.Error())
 		return
 	}
+	previousImage := project.Spec.Source.ImageSource().Reference()
+	imageMoved := false
+	if body.Image != nil {
+		moved, err := applyImageVersion(project, *body.Image)
+		if err != nil {
+			badRequest(w, "%s", err.Error())
+			return
+		}
+		imageMoved = moved
+	}
 	if body.PromotionStages != nil {
 		stages, err := s.promotionStagesFromRequest(ctx, project, *body.PromotionStages)
 		if err != nil {
@@ -1549,6 +1615,12 @@ func (s *Server) patchProject(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	details := projectSettingsDetails(project, body, nextClass, continuity)
+	if imageMoved {
+		// Where the project's software comes from is the one setting here
+		// whose old value is worth more than the fact that it changed.
+		details["previousImage"] = previousImage
+		details["image"] = project.Spec.Source.ImageSource().Reference()
+	}
 	if nextClass != nil {
 		project.Spec.DataClass = *nextClass
 	}
@@ -1585,6 +1657,23 @@ func (s *Server) patchProject(w http.ResponseWriter, req *http.Request) {
 		if err := s.pruneProjectFiles(ctx, project); err != nil {
 			s.writeError(w, err)
 			return
+		}
+	}
+
+	// A new version is taken now rather than at the poll's next look, which
+	// could be a whole interval away — and for a digest-pinned project would
+	// be never, since nothing polls a pin. The settings write has already
+	// landed, so an acquisition that cannot be created is logged rather than
+	// answered as a failed PATCH: the poll takes a moved tag on its next pass,
+	// and POST /acquisitions asks again.
+	if imageMoved {
+		if build, err := s.startAcquisition(req, project, ""); err != nil {
+			s.log().Info("the new image version could not be acquired at once",
+				"project", project.Name, "image", project.Spec.Source.ImageSource().Reference(),
+				"reason", err.Error())
+		} else {
+			s.log().Info("acquisition started for a new image version",
+				"project", project.Name, "build", build.Name)
 		}
 	}
 
@@ -2831,6 +2920,7 @@ func changedProjectFields(body patchProjectRequest, continuity continuityChange)
 		{"files", body.Files != nil},
 		{"offers", body.Offers != nil},
 		{"dataClass", body.DataClass != nil},
+		{"image", body.Image != nil},
 	} {
 		if field.changed {
 			fields = append(fields, field.name)

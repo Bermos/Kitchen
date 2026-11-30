@@ -535,6 +535,18 @@ export interface ProjectSettings {
   criticality?: string;
   rto?: string;
   rpo?: string;
+  /** Which version of the web process's image a project with no repository
+   * runs. The version is replaced as a pair — a tag or a digest left out is
+   * cleared — and a change starts an acquisition at once. Refused on a
+   * project built from a repository. */
+  image?: ImageVersion;
+}
+
+export interface ImageVersion {
+  /** Absent keeps the repository the project has. */
+  repository?: string;
+  tag?: string;
+  digest?: string;
 }
 
 /** A vendored image, as the create flow sends one. `connection` is the
