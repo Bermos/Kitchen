@@ -287,6 +287,9 @@ const settings = reactive({
   // its environments — the difference between a service other applications
   // call and one anybody can.
   exposure: "public" as Exposure,
+  // The version of a vendored image, edited as the pair the API replaces.
+  imageTag: "",
+  imageDigest: "",
   // "" is unclassified — a state shown as such, never a default.
   dataClass: "",
   // "" is undesignated, for the same reason: Kitchen does not decide what is
@@ -298,6 +301,12 @@ const settings = reactive({
 
 const vendoredImage = computed(() => project.value?.image);
 const builtHere = computed(() => Boolean(project.value?.repo));
+const imageVersionChanged = computed(
+  () =>
+    Boolean(vendoredImage.value) &&
+    (settings.imageTag.trim() !== (vendoredImage.value?.tag ?? "") ||
+      settings.imageDigest.trim() !== (vendoredImage.value?.digest ?? "")),
+);
 // The port field's help sentence: an empty port comes from whatever the build
 // detected, so the field says which framework that was.
 const framework = computed(() => data.value?.builds.find((build) => build.detectedFramework)?.detectedFramework);
@@ -340,6 +349,8 @@ function loadSettings(from: Project) {
   settings.singleton = from.singleton ?? false;
   settings.notRequestDriven = from.notRequestDriven ?? false;
   settings.exposure = from.exposure ?? "public";
+  settings.imageTag = from.image?.tag ?? "";
+  settings.imageDigest = from.image?.digest ?? "";
   settings.dataClass = from.dataClass ?? "";
   settings.criticality = from.criticality ?? "";
   settings.rto = from.rto ?? "";
@@ -474,6 +485,7 @@ const volumePreparationProblems = computed(() => volumeInitProblems(settings.ini
 const savingSettings = ref(false);
 async function saveSettings() {
   savingSettings.value = true;
+  const upgrading = imageVersionChanged.value;
   try {
     const saved = await api.updateProject(name.value, {
       // A repository's settings, sent only by a project that has one. The API
@@ -542,11 +554,18 @@ async function saveSettings() {
       criticality: settings.criticality,
       rto: settings.rto,
       rpo: settings.rpo,
+      // Sent only when it changed: a new version is an acquisition, and a save
+      // of the replica count should not read as an upgrade in the audit log.
+      ...(imageVersionChanged.value
+        ? { image: { tag: settings.imageTag.trim(), digest: settings.imageDigest.trim() } }
+        : {}),
     });
     loadSettings(saved);
     toast.add({
       title: "Settings saved",
-      description: "New builds and deployments pick them up; what is already running keeps its release's snapshot.",
+      description: upgrading
+        ? "The new image version is being acquired, and deploys as a new release once it resolves."
+        : "New builds and deployments pick them up; what is already running keeps its release's snapshot.",
       color: "success",
       icon: "i-lucide-check",
     });
@@ -763,9 +782,10 @@ async function deleteProject() {
         <!-- ── Source ─────────────────────────────────────────────────── -->
         <PageSection v-if="current.id === 'source'" :title="current.label" :description="current.description">
           <form class="space-y-6" @submit.prevent="saveSettings">
-            <!-- What this project runs, when nothing here built it. It is
-                 read rather than edited: changing which image a project runs
-                 is a different question from changing a setting of it. -->
+            <!-- What this project runs, when nothing here built it. The
+                 repository and the pull credential are read here; the version
+                 is edited, because upgrading is the day-to-day of a vendored
+                 project — a security release has to be able to land. -->
             <div v-if="vendoredImage" class="rounded-md border border-default bg-muted p-5 space-y-4">
               <h3 class="text-xs font-medium text-highlighted">Image</h3>
               <p class="text-xs text-toned">
@@ -775,26 +795,19 @@ async function deleteProject() {
               </p>
               <p class="text-xs text-toned">
                 <template v-if="vendoredImage.digest">
-                  This image is pinned to a digest, so nothing moves it: the platform never asks the registry about
-                  it, and a new version arrives when somebody changes the digest here.
+                  This image is pinned to a digest, so nothing moves it on its own: the platform never asks the
+                  registry about it, and a new version arrives when somebody changes the version below.
                 </template>
                 <template v-else>
                   The platform asks the registry on an interval whether this tag still names the digest it acquired. A
                   new one is a build with no builder — it resolves the digest, releases it and deploys it — and
-                  rolling it back is the ordinary rollback.
+                  rolling it back is the ordinary rollback. A tag that never moves, like a version number, is upgraded
+                  by changing it below.
                 </template>
               </p>
               <dl class="grid grid-cols-[10rem_1fr] gap-x-4 gap-y-1 text-xs">
                 <dt class="text-dimmed">Repository</dt>
                 <dd class="font-mono text-toned break-all">{{ vendoredImage.repository }}</dd>
-                <template v-if="vendoredImage.tag">
-                  <dt class="text-dimmed">Tag</dt>
-                  <dd class="font-mono text-toned break-all">{{ vendoredImage.tag }}</dd>
-                </template>
-                <template v-if="vendoredImage.digest">
-                  <dt class="text-dimmed">Digest</dt>
-                  <dd class="font-mono text-toned break-all">{{ vendoredImage.digest }}</dd>
-                </template>
                 <dt class="text-dimmed">Pulled with</dt>
                 <dd class="text-toned break-all">
                   {{
@@ -802,6 +815,18 @@ async function deleteProject() {
                   }}
                 </dd>
               </dl>
+              <UFormField
+                label="Tag"
+                help="The version as the vendor publishes it. Changing it acquires and deploys that version at once."
+              >
+                <UInput v-model="settings.imageTag" class="w-full max-w-72 font-mono" placeholder="none" />
+              </UFormField>
+              <UFormField
+                label="Digest"
+                help="Pins the exact content, sha256: and sixty-four hex digits. Beside a tag it means this tag, and it must still be this content; empty follows the tag."
+              >
+                <UInput v-model="settings.imageDigest" class="w-full font-mono" placeholder="none" />
+              </UFormField>
             </div>
 
             <div v-if="builtHere" class="rounded-md border border-default bg-muted p-5 space-y-4">

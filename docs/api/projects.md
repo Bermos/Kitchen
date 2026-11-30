@@ -185,12 +185,14 @@ What each of those is, and where evidence cannot be attached at all, is
 [builds.md](builds.md#an-artifact-the-platform-did-not-build) and
 [COMPLIANCE.md §18](../COMPLIANCE.md).
 
-**What moves it afterwards is a new digest under the tag it follows.** The
-settings PATCH changes a project's settings, and which image it runs is not
-one of them. The platform asks the registry on an interval whether the tag
-still names the digest it acquired, and takes a new one where it does not —
-see [acquiring a new digest](#acquiring-a-new-digest) below, which is also how
-to ask now.
+**Two things move it afterwards.** A new digest under the tag it follows: the
+platform asks the registry on an interval whether the tag still names the
+digest it acquired, and takes a new one where it does not — see
+[acquiring a new digest](#acquiring-a-new-digest) below, which is also how to
+ask now. And a new version, which is a setting:
+[changing the image's version](#changing-the-images-version) is how a project
+following a tag that never moves — `2026.4.4` — takes a security release or a
+new minor, and the only way a project pinned to a digest moves at all.
 
 **A unit may mix the two.** A project built from a repository can carry a
 workload that runs an upstream image, declared on the workload rather than on
@@ -333,6 +335,45 @@ nothing for one more. An empty `dockerfileTarget` clears
 the target, which is the file's last stage again. The
 repository and the two connections are deliberately not editable: rebinding a
 project to another repository is a different project.
+
+### Changing the image's version
+
+On a project whose source is an image, `image` is which version of it the web
+process runs:
+
+```json
+{"image": {"tag": "2026.11.3"}}
+{"image": {"digest": "sha256:1f0c…"}}
+{"image": {"tag": "2026.11.3", "digest": "sha256:1f0c…"}}
+{"image": {"repository": "ghcr.io/acme/thing", "tag": "2.0"}}
+```
+
+**The version is replaced as a pair.** `tag` and `digest` are what is sent and
+one left out is cleared: a tag kept beside a new digest would be the strictest
+form — this tag, and it must still be this content — asserting something
+nobody said. At least one is required, and each is validated exactly as on the
+create. `repository` may be left out, which keeps the one the project has. The
+pull `connection` and the `signature` expectation are not part of the version,
+are not accepted here and keep what they are.
+
+**A change is taken at once.** A version that moves the reference the project
+follows starts an [acquisition](#acquiring-a-new-digest) in the same request —
+trigger `requested`, by whoever sent the PATCH — rather than waiting out the
+digest poll's interval, which for a pinned project would be forever. It reaches
+the environments as every acquisition does: a Release, rolled out and rolled
+back like any other, so `kitchen rollback` restores the previous version's
+digest. Sending the version the project already has acquires nothing. If the
+acquisition cannot be created the settings write still stands, and the poll or
+`POST /acquisitions` takes it from there. A tag the registry does not have is
+an acquisition that fails saying so, and what is running keeps running.
+
+The audit record of the PATCH carries `previousImage` and `image` beside the
+changed fields: where a project's software comes from is the one setting whose
+old value is worth more than the fact that it changed.
+
+On a project built from a repository `image` is refused with a `400`: what it
+runs is what its commits build, and a workload of it that runs a published
+image declares that on its entry of `processes`.
 
 ### Skipping a push that changed nothing
 
