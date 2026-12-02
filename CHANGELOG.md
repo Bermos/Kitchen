@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.0](https://github.com/Bermos/Kitchen/compare/v0.45.0...v0.46.0) (2026-12-02)
+
+
+### Features
+
+* **api:** let a vendored project change its image version ([#651](https://github.com/Bermos/Kitchen/issues/651)) ([2451549](https://github.com/Bermos/Kitchen/commit/2451549575290e264a737dc9bed9e8c7aab14b27))
+
 ## [0.45.0](https://github.com/Bermos/Kitchen/compare/v0.44.0...v0.45.0) (2026-11-28)
 
 
