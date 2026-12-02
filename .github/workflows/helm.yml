@@ -2815,12 +2815,17 @@ jobs:
             case "${phase}" in Succeeded|Failed) break ;; esac
             sleep 2
           done
-          probe_output=$(kubectl -n kitchen-system logs presign-probe --all-containers 2>&1 || true)
+          # The verdict is the probe container's own last line. Reading it out
+          # of --all-containers made it depend on which container's log
+          # kubectl happened to print last: on 0.46.0's release PR it printed
+          # the init container's after the probe's, and a run where every
+          # check passed failed on the order of its output.
+          verdict=$(kubectl -n kitchen-system logs presign-probe -c probe 2>&1 | tail -n 1 || true)
           echo "probe phase=${phase}"
-          echo "${probe_output}"
+          kubectl -n kitchen-system logs presign-probe --all-containers --prefix 2>&1 || true
           kubectl -n kitchen-system delete pod presign-probe --wait=false || true
-          case "${probe_output}" in
-            *presign-ok) ;;
+          case "${phase}/${verdict}" in
+            Succeeded/presign-ok) ;;
             *)
               kubectl -n kitchen-system logs -l app.kubernetes.io/component=objectstore --tail=80 || true
               kubectl -n kitchen-system get httproute kitchen-objectstore -o yaml || true
