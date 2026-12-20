@@ -55,4 +55,8 @@ const (
 	// tag the platform follows having moved is the vendored equivalent of a
 	// push, and nobody asked for it, so it is the pass's own name.
 	actorImagePoll = "imagepoll"
+	// actorRegistryPrune attributes what the registry prune pass removes:
+	// tags no Release and no unfinished build needs. Nobody asks for it, so
+	// it is the pass's own name.
+	actorRegistryPrune = "registry-prune"
 )

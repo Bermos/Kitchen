@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -301,5 +302,71 @@ func TestPlatformStorageSaysWhetherAVolumeCanBeGrownAndWhatIsHappeningToIt(t *te
 	}
 	if !strings.Contains(store.Resize.Message, "allows volume expansion") {
 		t.Errorf("and why it is not doing it: %+v", store.Resize)
+	}
+}
+
+// The registry's volume is the number the prune pass exists to keep down, so
+// what the pass did is on the screen that draws it.
+func TestPlatformStorageSaysWhatTheRegistryPruneDid(t *testing.T) {
+	h := newHarness(t, nil, fixtures()...)
+	ctx := context.Background()
+
+	kitchen := &kitchenv1alpha1.Kitchen{}
+	if err := h.server.Client.Get(ctx, types.NamespacedName{Name: controller.KitchenSingletonName}, kitchen); err != nil {
+		t.Fatal(err)
+	}
+	kitchen.Spec.Registry.Enabled = true
+	if err := h.server.Client.Update(ctx, kitchen); err != nil {
+		t.Fatal(err)
+	}
+
+	res := h.do(t, http.MethodGet, "/api/v1/platform/storage", "")
+	if res.Code != http.StatusOK {
+		t.Fatalf("GET /platform/storage = %d: %s", res.Code, res.Body.String())
+	}
+	if body := decode[platformStorageBody](t, res); body.Registry == nil || !body.Registry.Enabled ||
+		body.Registry.LastPass != nil {
+		t.Fatalf("a registry no pass has run against yet is on, and says nothing more: %+v", body.Registry)
+	}
+
+	if err := h.server.Client.Get(ctx, types.NamespacedName{Name: controller.KitchenSingletonName}, kitchen); err != nil {
+		t.Fatal(err)
+	}
+	pass := metav1.NewTime(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	kitchen.Status.RegistryPrune = &kitchenv1alpha1.RegistryPruneStatus{
+		LastPass: &pass, Repositories: 3, Kept: 12, Removed: 40, Protected: 1,
+		Missing: []kitchenv1alpha1.RegistryMissingImage{{
+			Project: "shop", Release: "shop-rel-a", Image: "registry.apps.example.com/shop:a@sha256:1",
+			Environments: []string{"shop-production"},
+		}},
+		Message: "3 repositories: 12 tags kept, 40 removed",
+		// The latest attempt failed after that pass completed.
+		LastAttempt: ptr.To(metav1.NewTime(pass.Add(15 * time.Minute))),
+		Error:       "the registry's repositories could not be listed: connection refused",
+	}
+	kitchen.Spec.Builds.ReleaseRetention = 5
+	if err := h.server.Client.Update(ctx, kitchen); err != nil {
+		t.Fatal(err)
+	}
+
+	body := decode[platformStorageBody](t, h.do(t, http.MethodGet, "/api/v1/platform/storage", ""))
+	registry := body.Registry
+	if registry == nil || registry.Removed != 40 || registry.ReleaseRetention != 5 ||
+		registry.LastPass == nil || !registry.LastPass.Equal(pass.Time) {
+		t.Fatalf("the pass is not on the screen: %+v", registry)
+	}
+	if registry.Error == "" || registry.LastAttempt == nil || !registry.LastAttempt.After(*registry.LastPass) {
+		t.Errorf("a failing pass is on the screen, beside the last one that completed: %+v", registry)
+	}
+	if len(registry.Missing) != 1 || registry.Missing[0].Environments[0] != "shop-production" {
+		t.Errorf("a missing image names the environment that runs it: %+v", registry.Missing)
+	}
+
+	kitchen.Spec.Registry.Enabled = false
+	if err := h.server.Client.Update(ctx, kitchen); err != nil {
+		t.Fatal(err)
+	}
+	if body := decode[platformStorageBody](t, h.do(t, http.MethodGet, "/api/v1/platform/storage", "")); body.Registry != nil {
+		t.Errorf("a platform with no registry of its own draws no registry block: %+v", body.Registry)
 	}
 }

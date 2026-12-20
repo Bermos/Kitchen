@@ -37,6 +37,7 @@ const (
 	SignalBuildPodPending      ID = "build.pod-pending"
 	SignalBuildStalled         ID = "build.stalled"
 	SignalBuildFailingRepeated ID = "build.failing-repeatedly"
+	SignalReleaseImageMissing  ID = "release.image-missing"
 )
 
 // buildStalledCondition is what the build reconciler calls a Job that has
@@ -78,7 +79,75 @@ func buildSignals() []Signal {
 		Summary:  "a project's builds have failed several times in a row",
 		Requires: []Input{InputBuilds},
 		Evaluate: evaluateBuildFailing,
+	}, {
+		ID:      SignalReleaseImageMissing,
+		Version: 1,
+		// Developer, because the image is the project's and so is the lever:
+		// deploying a newer commit, or rolling back to a release whose image
+		// is still there. Rebuilding the same commit does not help — a
+		// commit's Release is reused, and it names the image that is gone.
+		Audience: AudienceDeveloper,
+		Tiers:    Tiers{Developer: TierTicket, Operator: TierTicket},
+		Summary:  "an environment runs a release whose image is no longer in the platform's registry",
+		// The registry prune pass is what reads the registry; it records on
+		// the singleton every image a Release needs that it did not find.
+		Requires: []Input{InputKitchen},
+		Evaluate: evaluateReleaseImageMissing,
 	}}
+}
+
+// evaluateReleaseImageMissing turns what the registry prune pass found
+// missing into one finding per environment running it.
+//
+// Nothing is failing yet when this fires, and that is the point of it: the
+// pods that are up already hold the image, and the first one that has to pull
+// it again — a restart, a node drained, a scale-up — sits in an image pull
+// failure with nothing anywhere saying why the image went (#655). A release no
+// environment runs is not judged: it costs nothing until somebody rolls back
+// to it, and the rollback reports its own failure.
+func evaluateReleaseImageMissing(snapshot *Snapshot) []Finding {
+	since := snapshot.Now
+	if snapshot.Platform.RegistryPrunedAt != nil {
+		since = *snapshot.Platform.RegistryPrunedAt
+	}
+	type key struct{ project, environment string }
+	images := map[key][]string{}
+	releases := map[key]string{}
+	for _, missing := range snapshot.Platform.MissingImages {
+		for _, environment := range missing.Environments {
+			k := key{missing.Project, environment}
+			images[k] = append(images[k], missing.Image)
+			releases[k] = missing.Release
+		}
+	}
+	keys := make([]key, 0, len(images))
+	for k := range images {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].project != keys[j].project {
+			return keys[i].project < keys[j].project
+		}
+		return keys[i].environment < keys[j].environment
+	})
+	findings := make([]Finding, 0, len(keys))
+	for _, k := range keys {
+		scope := Scope{Kind: ScopeEnvironment, Project: k.project, Environment: k.environment}
+		what := "its image is"
+		if len(images[k]) > 1 {
+			what = fmt.Sprintf("%d of its images are", len(images[k]))
+		}
+		findings = append(findings, fire(SignalReleaseImageMissing, SeverityWarning, scope, since,
+			fmt.Sprintf("%s runs a release whose image is gone from the registry", k.environment),
+			sentence(
+				fmt.Sprintf("%s runs release %s, and %s no longer in the platform's registry", k.environment, releases[k], what),
+				"what is running now keeps running, but the next instance that has to start — a restart, a scale-up, a node replaced — cannot pull it",
+				"deploying a newer commit, or rolling back to a release whose image is still there, recovers it; "+
+					"rebuilding the same commit does not, because it reuses this release",
+			),
+			environmentEvidence(k.environment, "")))
+	}
+	return findings
 }
 
 // evaluateBuildQueue measures the wait against what a build of this platform

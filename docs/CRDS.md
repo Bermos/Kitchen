@@ -157,6 +157,8 @@ spec:
     service: kitchen-registry           # what the route points at, written by the chart
     port: 5000
     secretRef: { name: kitchen-registry }   # written by the chart; the registry's own username and password
+    prune: true                         # untag what no Release or unfinished Build needs; absent means on.
+                                        # What the registry keeps follows builds.releaseRetention
   objectStore:
     enabled: false                      # the MinIO the platform can run for itself; off by default
     host: objectstore.apps.example.com  # where it is published for presigned URLs; defaults to objectstore.<baseDomain>
@@ -319,6 +321,20 @@ status:
   registry:
     host: registry.apps.example.com
     connection: kitchen-registry        # the Connection the operator seeded, once
+  registryPrune:                        # what the registry prune pass last did; its own sweep writes it
+    lastPass: "2026-12-20T12:00:00Z"    # the last pass that completed; every count is its
+    lastAttempt: "2026-12-20T12:15:00Z" # later than lastPass exactly when the latest attempt failed
+    error: "the registry's repositories could not be listed: ..."   # why; a failed pass removes nothing
+    repositories: 31
+    kept: 96
+    removed: 412
+    protected: 1                        # images given a kitchen-keep-<digest> tag by that pass
+    unmanaged: 2                        # tags in a shape Kitchen never writes, left alone
+    skipped: [{ repository: shop/worker, reason: "..." }]
+    missing:                            # images a Release references that the registry no longer holds
+      - { project: shop, release: shop-rel-0c1d2e3f4a5b, image: "registry.apps.example.com/shop:0c1d2e3f4a5b@sha256:...",
+          environments: [shop-production] }    # also release.image-missing on that environment
+    message: "31 repositories: 96 tags kept, 412 removed"
   objectStore:
     endpoint: http://kitchen-objectstore.kitchen-system.svc.cluster.local:9000
     connection: kitchen-objectstore     # the Connection the operator seeded, once
@@ -1782,9 +1798,10 @@ saying so on `status.cache.message`. That is deliberately not sticky: the build 
 tries again, so an installation that moves to a registry which does keep caches
 recovers on its own. And the default scope is bounded without anything pruning it —
 one tag per project, overwritten in place, so what grows is the unreferenced blobs
-underneath, which the bundled registry reclaims while running. `scope: branch` is not
-bounded: it leaves one tag per branch that ever built, which nothing removes, and is
-the setting to weigh against the registry's own retention.
+underneath, which the bundled registry reclaims while running. `scope: branch` leaves
+one tag per branch; on the bundled registry the prune pass keeps only the
+production branch's, every open preview's and those built in the last seven days,
+and removes the rest. A registry somebody else runs keeps every one of them.
 
 A project on `strategy: auto` takes `Kitchen.spec.builds.defaultStrategy`; when that
 is `auto` too, the platform reads the repository at the commit under build and decides
@@ -2013,9 +2030,11 @@ informational and eventually consistent by design.
 Retention: keep the newest `Kitchen.spec.builds.releaseRetention` Releases per project
 (10 by default; `0` keeps every one). A Release an Environment still points at is kept
 on top of that count however old it is — an environment parked on release 3 while forty
-more were built still has release 3 to roll back to. The image the pruned Release named
-is left in the registry: reclaiming that needs a per-provider delete API and a count of
-what else shares the digest.
+more were built still has release 3 to roll back to. On the bundled registry the
+image the pruned Release named goes with it: the registry prune pass removes every tag
+no Release or unfinished Build references, so this count is also how many images each
+project keeps. A registry somebody else runs keeps them — reclaiming that needs a
+per-provider delete API, and it is that provider's disk.
 
 ## `Promotion` (namespaced: kitchen-system)
 

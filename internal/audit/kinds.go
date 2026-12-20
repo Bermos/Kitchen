@@ -231,6 +231,13 @@ const (
 	// the pass removed.
 	ChangeRetentionSweep = "retention-sweep"
 
+	// ChangeRegistryPrune marks the deletion evidence one registry prune pass
+	// produced, under the same kind as the retention sweep's so that "what
+	// did the platform delete, and when" stays one query: every repository
+	// and the tags removed from it, and the release retention that decided
+	// what was still needed.
+	ChangeRegistryPrune = "registry-prune"
+
 	// ChangeAuditFloorOverride marks a write that put the audit retention
 	// below its documented floor, with the reason and the approver. It is
 	// its own value because "who decided we keep less evidence than the

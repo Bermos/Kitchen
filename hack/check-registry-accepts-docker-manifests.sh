@@ -88,6 +88,9 @@ bearer["realm"] = f"http://127.0.0.1:{token_port}/kitchen/token"
             ("REGISTRY_PASSWORD", secret["password"]),
             ("REGISTRY_ARGS", " ".join(container["args"])),
             ("TOKEN_PORT", str(token_port)),
+            # The audience a token must name, which the prune pass's own
+            # tokens are minted for.
+            ("REGISTRY_SERVICE", bearer["service"]),
             # Two projects' accounts, in the shape the operator mints them.
             ("ALPHA_PASSWORD", secrets.token_hex(16)),
             ("ALPHA_PULL_PASSWORD", secrets.token_hex(16)),
@@ -140,6 +143,18 @@ curl --fail --silent --output /dev/null "${BASE}/readyz" || {
 
 if ! python3 "${HERE}/registry-push-check.py" "${BASE}" "${REGISTRY_USER}" "${REGISTRY_PASSWORD}" \
   alpha.push "${ALPHA_PASSWORD}" alpha.pull "${ALPHA_PULL_PASSWORD}" beta.push "${BETA_PASSWORD}"; then
+  docker logs "${CONTAINER}" || true
+  exit 1
+fi
+
+# The operator's registry prune pass does not go through the token service: it
+# holds the signing key and mints its own tokens. Its five requests — the
+# catalog, a repository's tags, a manifest read, a protection tag, a tag
+# removal — are checked here against the same registry, with that key.
+echo "checking the registry prune pass's requests against the chart's registry"
+(cd "${HERE}/.." && go build -o "${WORK}/registry-prune-check" ./hack/registry-prune-check)
+if ! "${WORK}/registry-prune-check" -registry "${BASE}" -service "${REGISTRY_SERVICE}" \
+  -key "${WORK}/token.key" -repository alpha/worker -tag seed; then
   docker logs "${CONTAINER}" || true
   exit 1
 fi

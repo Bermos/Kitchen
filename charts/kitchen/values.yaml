@@ -1524,31 +1524,31 @@ registry:
     storageClass: ""
     accessModes:
       - ReadWriteOnce
-  # Reclaiming disk. Every build pushes a tag and nothing else ever deletes
-  # one, so without this the volume fills and the platform stops being able to
-  # build — six months in, and all at once. zot enforces all of it online.
+  # Reclaiming disk. What the registry keeps is decided by the operator, not
+  # by a count: every image a Release references — and a Release is kept while
+  # an environment runs it or it is among the newest
+  # `kitchen.builds.releaseRetention` of its project — every image a build in
+  # progress is pushing, each project's current build cache, and the
+  # attestations of all of those. Every other tag is removed by the operator's
+  # registry prune pass, and zot reclaims what nothing tags any more. So the
+  # knob for "how much history" is `releaseRetention`, which is also a setting
+  # on the dashboard.
   retention:
-    # -- Delete anything the policy no longer keeps. Off leaves the registry
-    # growing without bound, which is only sensible while you decide what to
-    # keep.
+    # -- Prune and collect. Off renders `spec.registry.prune: false` and turns
+    # zot's collector off, so the registry keeps every tag it is ever given and
+    # grows without bound — only sensible while you decide what to keep.
     enabled: true
-    # -- Tagged images kept per repository, newest push first. A project's
-    # last few deploys are what a rollback reaches for; older ones are
-    # rebuildable from the commit.
-    keepTags: 20
-    # -- Also keep anything pushed within this window, however many newer tags
-    # there are — so a busy afternoon does not evict the release you shipped
-    # this morning.
-    keepPushedWithin: 720h
-    # -- Grace period before a manifest that policy has stopped keeping is
-    # actually removed. It is what stops a push and a pull that race from
-    # meeting a half-deleted image.
-    delay: 24h
+    # -- How old a manifest nothing tags has to be before zot deletes it,
+    # counted from its push rather than from when it lost its tag. It is what
+    # stops a push and a pull that race from meeting a half-deleted image, and
+    # it bounds how long a superseded build cache occupies the disk, so it is
+    # kept short: a busy platform supersedes gigabytes of cache an hour.
+    delay: 1h
     # -- How often the collector runs, and how long a newly written blob is
     # left alone by it. `gcDelay` has to outlast the slowest push: a blob
     # uploaded but not yet referenced by a manifest looks exactly like a blob
     # nothing references.
-    gcInterval: 24h
+    gcInterval: 1h
     gcDelay: 2h
   resources:
     requests:

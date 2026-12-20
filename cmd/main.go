@@ -56,6 +56,7 @@ import (
 	"github.com/Bermos/Kitchen/internal/k8sevents"
 	"github.com/Bermos/Kitchen/internal/notify"
 	"github.com/Bermos/Kitchen/internal/receiver"
+	"github.com/Bermos/Kitchen/internal/registryclient"
 	"github.com/Bermos/Kitchen/internal/registrytoken"
 	"github.com/Bermos/Kitchen/internal/ui"
 	"github.com/Bermos/Kitchen/internal/usage"
@@ -613,8 +614,9 @@ func main() {
 	// registry account is checked and scoped to that project's repositories.
 	// It runs on every replica and idles harmlessly on an installation with
 	// no registry, so it is added unconditionally.
+	registryAccounts := &registrytoken.ClusterAccounts{Client: mgr.GetClient(), Namespace: operatorNamespace}
 	if err := mgr.Add(&registrytoken.Server{
-		Accounts: &registrytoken.ClusterAccounts{Client: mgr.GetClient(), Namespace: operatorNamespace},
+		Accounts: registryAccounts,
 		BindAddr: registryTokenAddr,
 		Path:     controller.RegistryTokenPath,
 	}); err != nil {
@@ -768,6 +770,24 @@ func main() {
 		Audit:  auditor,
 	}); err != nil {
 		setupLog.Error(err, "unable to add the image poll to manager")
+		os.Exit(1)
+	}
+
+	// The registry prune pass: what the bundled registry keeps is what a
+	// Release or an unfinished build references, plus each repository's
+	// current cache and the evidence attached to what is kept, and every
+	// other tag is removed so the registry's collector can reclaim it. It
+	// lists through the uncached reader, because a pass that saw fewer
+	// Releases than exist would remove images that are needed. Leader-elected,
+	// and it idles on an installation with no bundled registry.
+	if err := mgr.Add(&controller.RegistryPruner{
+		Client:   mgr.GetClient(),
+		Reader:   mgr.GetAPIReader(),
+		Audit:    auditor,
+		Activity: recorder,
+		API:      registryclient.Factory(registryAccounts),
+	}); err != nil {
+		setupLog.Error(err, "unable to add the registry prune pass to manager")
 		os.Exit(1)
 	}
 

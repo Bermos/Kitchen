@@ -121,10 +121,12 @@ func servingEnvironments(releaseName string, environments []kitchenv1alpha1.Envi
 // Every Release of the project runs this, and they all compute the same
 // answer, so a delete that lost the race is not an error.
 //
-// The image the pruned Release points at is left in the registry. Reclaiming
-// that needs a per-provider delete API and a count of who else references the
-// digest; this bounds the platform's own objects, which is what makes the
-// count meaningful in the first place.
+// The image the pruned Release points at is not deleted here. On the bundled
+// registry the RegistryPruner removes it on its next pass, once no Release
+// references the digest — which is why this count is the registry's retention
+// too, and why the two must agree on what "still needed" means. A registry
+// somebody else runs keeps it: reclaiming that needs that provider's delete
+// API, and it is that provider's disk.
 func (r *ReleaseReconciler) prune(
 	ctx context.Context,
 	release *kitchenv1alpha1.Release,

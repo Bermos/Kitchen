@@ -1131,15 +1131,52 @@ garbage collector requires stopping the registry, and Harbor brings Postgres,
 Redis and Trivy to bundle. zot is a single Go binary with no database, is a
 CNCF sandbox project, speaks OCI 1.1, and enforces retention policies online.
 
-The default policy keeps the 20 most recently pushed tags per repository and
-anything pushed in the last 30 days, whichever is more, and deletes untagged
-manifests. Tune it, or turn it off and watch the volume yourself:
+What the registry keeps is decided by the platform, not by a count. The
+operator's registry prune pass runs every 15 minutes and keeps:
+
+- every image a Release references — and a Release is kept while an
+  environment runs it, or while it is among the newest
+  `kitchen.builds.releaseRetention` (default 10) of its project;
+- every image a build still in progress is pushing;
+- each project's current build cache, while the project has anything else
+  worth keeping;
+- the attestations attached to all of those, which is why compliance evidence
+  stored in the registry lives exactly as long as the image it is about;
+- any tag in a shape Kitchen never writes (`latest`, `v1.2.3`): somebody pushed
+  it by hand, and it is theirs to remove.
+
+A tag shaped like a commit (7–40 hex characters) is the platform's shape
+whoever pushed it, and is judged like one of its own. Every other tag the list
+above does not keep is removed, and zot deletes a manifest nothing tags once
+its *push* is older than `registry.retention.delay` — the age is the push's,
+not the moment it lost its tag. That is why every image a Release or a build
+needs is given a tag of its own, `kitchen-keep-<digest>`, the first time a pass
+sees it, rather than being left to its commit tag: building a commit again
+moves the commit tag to the new image while the Release still names the old
+one, and the old one, pushed long ago, would go on the collector's next run.
+
+A pass that cannot read part of the registry or the platform removes nothing it
+cannot account for, a pass the audit log refuses to record removes nothing at
+all, and every pass that removes something writes one audit record listing the
+tags. What each pass did is on the Kitchen singleton as
+`status.registryPrune` and on Platform → Storage, a pass that fails says so
+there, and an image a running release needs that the registry no longer has
+raises `release.image-missing` on that environment.
+
+It used to be a count and a window — the newest N tags per repository, plus
+anything pushed recently — and that fails in both directions at once: a
+rolled-back production, a quiet workload in a busy repository and an old
+preview lost their images to the count while superseded build caches were kept
+by the window. So the lever for "keep more history" is `releaseRetention`, and
+the lever for "keep less disk" is the same one:
 
 ```sh
---set registry.retention.keepTags=50 \
---set registry.retention.keepPushedWithin=2160h \
+--set kitchen.builds.releaseRetention=5 \
 --set registry.persistence.size=100Gi
 ```
+
+`registry.retention.enabled=false` turns both the pass and zot's collector off,
+and the registry then keeps every tag it is ever given.
 
 Either way the platform watches the volume too: the `platform.volume-filling`
 signal puts it on the problems list as a warning from 76.5% used and as
@@ -2206,6 +2243,34 @@ An **external** ClickHouse gets none of this: the chart does not own its
 `config.d`, so it ships no TTLs there and the operator sweeps nothing. Its
 system tables are bounded wherever it is administered from.
 
+### Upgrading to a registry the platform prunes
+
+The upgrade that adds the registry prune pass changes what the bundled registry
+keeps, once and on purpose:
+
+- **`registry.retention.keepTags` and `registry.retention.keepPushedWithin` are
+  gone.** An override of either is ignored. How much the registry holds now
+  follows `kitchen.builds.releaseRetention` (default 10 per project), which is
+  also a dashboard setting.
+- **The first pass removes every tag nothing needs**, on every installation:
+  images of Releases already pruned, of failed builds, superseded and
+  branch-scoped caches nothing reads, and the attestations of all of those —
+  and any tag shaped like a commit that somebody pushed by hand, or that a
+  system outside Kitchen pulls. Anything else that pulls images from the
+  bundled registry by a commit-shaped tag should be pointed at a tag of
+  another shape (`v1.2.3`, `stable`) first, or it will be removed.
+- **The first pass tags every image a Release needs** `kitchen-keep-<digest>`,
+  one manifest write per image.
+- **`delay` and `gcInterval` drop from 24h to 1h**, so the space comes back
+  within an hour or two of the first pass rather than days later.
+- Images the old count already deleted while a Release still referenced them
+  are listed under "What the registry keeps" on Platform → Storage, and an
+  environment running one raises `release.image-missing`. Deploying a newer
+  commit, or rolling back to a release whose image is still there, recovers it.
+
+`registry.retention.enabled=false` on the upgrade postpones all of it: the
+pass removes nothing and zot's collector is off, until it is turned back on.
+
 ### Upgrading from 0.1.0
 
 Releases at 0.1.0 cannot be upgraded in place. Their ClickHouse and Postgres
@@ -2508,11 +2573,9 @@ kubectl delete namespace kitchen-system
 | `registry.service.type` / `.port` | `ClusterIP` / `5000` | |
 | `registry.persistence.enabled` | `true` | PVC for the image store. Every image dies with the pod without it. |
 | `registry.persistence.size` / `.storageClass` / `.accessModes` | `20Gi` / cluster default / `[ReadWriteOnce]` | |
-| `registry.retention.enabled` | `true` | Reclaim disk while the registry runs. Off means it grows without bound. |
-| `registry.retention.keepTags` | `20` | Tagged images kept per repository, newest push first. |
-| `registry.retention.keepPushedWithin` | `720h` | Keep anything pushed within this window whatever its rank. |
-| `registry.retention.delay` | `24h` | Grace period before a manifest policy stopped keeping is removed. |
-| `registry.retention.gcInterval` / `.gcDelay` | `24h` / `2h` | How often the collector runs, and how long a fresh blob is left alone. |
+| `registry.retention.enabled` | `true` | Prune what no Release or build needs, and reclaim the disk. Off renders `spec.registry.prune: false`, turns zot's collector off, and the registry grows without bound. |
+| `registry.retention.delay` | `1h` | How long a manifest nothing tags is left before zot deletes it — and so how long a superseded build cache occupies the disk. |
+| `registry.retention.gcInterval` / `.gcDelay` | `1h` / `2h` | How often the collector runs, and how long a fresh blob is left alone. |
 | `registry.resources` | 50m/128Mi → 1Gi | |
 | `registry.logLevel` | `info` | |
 | `objectStore.enabled` | `false` | Run the bundled object store and seed the `s3` Connection pointing at it. See [The bundled object store](#the-bundled-object-store). |
