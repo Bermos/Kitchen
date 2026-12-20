@@ -53,6 +53,16 @@ const volumes = computed(() => data.value?.items ?? []);
 const usageMessage = computed(() => data.value?.usageMessage ?? "");
 const store = computed(() => data.value?.store);
 const flows = computed(() => data.value?.flows);
+// What the registry prune pass last did. The registry's volume is a row in the
+// table above; this is why it is the size it is, and the lever that moves it.
+const registry = computed(() => data.value?.registry);
+const registryTrouble = computed(
+  () =>
+    !!registry.value &&
+    (!!registry.value.error ||
+      (registry.value.missing?.length ?? 0) > 0 ||
+      (registry.value.skipped?.length ?? 0) > 0),
+);
 
 /** What the store's bar says in place of a fill it has not got. An external
  * store is a disk the platform does not own and has no business judging; a
@@ -388,6 +398,90 @@ function highlighted(volume: { namespace: string; name: string }): boolean {
               No flow follower is running on the replica that answered, so there is no loss ledger to show.
             </p>
           </div>
+        </div>
+      </div>
+
+      <div v-if="registry">
+        <h2 class="text-sm font-medium text-highlighted mb-2">What the registry keeps</h2>
+        <div
+          class="rounded-md border px-4 py-3 space-y-2"
+          :class="registryTrouble ? 'border-warning/40 bg-warning/5' : 'border-default'"
+        >
+          <p v-if="!registry.enabled" class="text-xs text-warning flex items-center gap-2">
+            <StatusDot tone="warning" />
+            <span>Pruning is off, so the registry keeps every image it is ever given and grows by one per build.</span>
+          </p>
+          <p v-if="registry.enabled && registry.error" class="text-xs text-warning flex items-start gap-2">
+            <StatusDot tone="warning" class="mt-1" />
+            <span>
+              The latest pass<template v-if="registry.lastAttempt"> ({{ timeAgo(registry.lastAttempt) }})</template> did
+              not complete, so nothing was removed and the registry grows by every build until one does:
+              {{ registry.error }}
+            </span>
+          </p>
+          <template v-if="registry.enabled && registry.lastPass">
+            <p class="text-xs flex items-center gap-2" :class="registryTrouble ? 'text-warning' : 'text-muted'">
+              <StatusDot :tone="registryTrouble ? 'warning' : 'success'" />
+              <span>{{ registry.message }}</span>
+            </p>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <p class="text-[11px] text-muted">Repositories</p>
+                <p class="font-mono text-toned">{{ compactCount(registry.repositories) }}</p>
+              </div>
+              <div>
+                <p class="text-[11px] text-muted">Tags kept</p>
+                <p class="font-mono text-toned">{{ compactCount(registry.kept) }}</p>
+              </div>
+              <div>
+                <p class="text-[11px] text-muted">Removed last pass</p>
+                <p class="font-mono text-toned">{{ compactCount(registry.removed) }}</p>
+              </div>
+              <div>
+                <p class="text-[11px] text-muted">Releases kept per project</p>
+                <p class="font-mono text-toned">{{ registry.releaseRetention || "all" }}</p>
+              </div>
+            </div>
+            <div v-if="registry.missing?.length" class="text-xs space-y-1 pt-1">
+              <p class="text-warning">Images a release references that the registry no longer holds:</p>
+              <ul class="space-y-1">
+                <li v-for="image in registry.missing" :key="`${image.release}/${image.image}`" class="pl-3.5">
+                  <RouterLink
+                    :to="{ name: 'project', params: { name: image.project } }"
+                    class="text-primary hover:underline"
+                    >{{ image.project }}</RouterLink
+                  >
+                  <span class="text-muted"> · {{ image.release }}</span>
+                  <span v-if="image.environments?.length" class="text-warning">
+                    · running in {{ image.environments.join(", ") }}</span
+                  >
+                  <p class="font-mono text-[11px] text-dimmed break-all">{{ image.image }}</p>
+                </li>
+              </ul>
+            </div>
+            <div v-if="registry.skipped?.length" class="text-xs space-y-1 pt-1">
+              <p class="text-warning">Repositories the pass could not finish:</p>
+              <ul class="space-y-1">
+                <li v-for="skip in registry.skipped" :key="skip.repository" class="pl-3.5">
+                  <span class="font-mono">{{ skip.repository }}</span>
+                  <span class="text-muted"> — {{ skip.reason }}</span>
+                </li>
+              </ul>
+            </div>
+            <p class="text-[11px] text-dimmed">
+              Last completed pass {{ timeAgo(registry.lastPass) }}. The registry keeps every image a release references, every
+              image a build in progress is pushing, each project's current build cache and the attestations of all of
+              them; every other tag is removed and its space reclaimed within the hour. A release is kept while an
+              environment runs it or while it is among the newest of its project, so the number of releases kept is how
+              much the registry holds — it is
+              <RouterLink :to="{ name: 'platform-settings' }" class="text-primary hover:underline"
+                >a build setting</RouterLink
+              >.
+            </p>
+          </template>
+          <p v-else-if="registry.enabled && !registry.error" class="text-xs text-muted">
+            The registry has not been pruned since the platform started.
+          </p>
         </div>
       </div>
 

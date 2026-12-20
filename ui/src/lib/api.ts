@@ -4437,7 +4437,42 @@ export interface PlatformStorage {
   filling: number;
   store: StoreHealth;
   flows?: FlowLoss;
+  /** What the registry prune pass last did. Absent where the platform runs no
+   * registry of its own. */
+  registry?: RegistryPrune;
   usageMessage?: string;
+}
+
+/** One image a Release references that the bundled registry no longer holds.
+ * `environments` are the ones running it, whose next pull will fail. */
+export interface RegistryMissingImage {
+  project: string;
+  release: string;
+  namespace?: string;
+  image: string;
+  environments?: string[];
+}
+
+/** The registry prune pass: the registry keeps what Releases and running
+ * builds reference, and `releaseRetention` is how many Releases a project
+ * keeps — the lever for how much the registry holds. */
+export interface RegistryPrune {
+  enabled: boolean;
+  releaseRetention: number;
+  /** The last pass that completed; every count below is its. */
+  lastPass?: string;
+  /** Later than `lastPass` exactly when the latest attempt failed, and
+   * `error` says why. A failing pass removes nothing. */
+  lastAttempt?: string;
+  error?: string;
+  repositories: number;
+  kept: number;
+  removed: number;
+  protected: number;
+  unmanaged: number;
+  skipped?: { repository: string; reason: string }[];
+  missing?: RegistryMissingImage[];
+  message?: string;
 }
 
 /** One class of what the platform keeps: the rule in force, where the number

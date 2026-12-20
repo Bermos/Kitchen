@@ -18,6 +18,7 @@ package signals
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,4 +224,43 @@ func TestBuildFailingRepeatedlyIgnoresOldHistory(t *testing.T) {
 			kitchenv1alpha1.BuildFailed, BuildLookback+time.Duration(i)*time.Hour))
 	}
 	expectNone(t, evaluate(t, SignalBuildFailingRepeated, snapshot))
+}
+
+func TestReleaseImageMissing(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	pass := now.Add(-5 * time.Minute)
+	snapshot := &Snapshot{Now: now, Platform: PlatformFacts{
+		RegistryPrunedAt: &pass,
+		MissingImages: []kitchenv1alpha1.RegistryMissingImage{
+			{Project: "shop", Release: "shop-rel-a", Image: "r/shop:a@sha256:1",
+				Environments: []string{"shop-production", "shop-pr-3"}},
+			{Project: "shop", Release: "shop-rel-a", Image: "r/shop/worker:a@sha256:2",
+				Environments: []string{"shop-production"}},
+			// A release nothing runs is not a finding.
+			{Project: "shop", Release: "shop-rel-old", Image: "r/shop:old@sha256:3"},
+		},
+	}}
+	findings := evaluateReleaseImageMissing(snapshot)
+	if len(findings) != 2 {
+		t.Fatalf("findings = %d, want one per environment running it: %+v", len(findings), findings)
+	}
+	production := findings[1]
+	if production.Scope.Environment != "shop-production" || production.Scope.Project != "shop" ||
+		!strings.Contains(production.Detail, "2 of its images") {
+		t.Errorf("production finding = %+v", production)
+	}
+	if !production.Since.Equal(pass) {
+		t.Errorf("since = %v, want the pass that found it", production.Since)
+	}
+	if got := evaluateReleaseImageMissing(&Snapshot{Now: now}); len(got) != 0 {
+		t.Errorf("fired with nothing missing: %+v", got)
+	}
+}
+
+// Missing images in several projects are one registry's finding, not a
+// platform-wide coincidence nobody can explain.
+func TestReleaseImageMissingIsNotCorrelated(t *testing.T) {
+	if !correlationExcluded[SignalReleaseImageMissing] {
+		t.Fatal("release.image-missing findings share one cause and one date, and would read as an unexplained correlation")
+	}
 }

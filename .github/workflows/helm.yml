@@ -189,7 +189,7 @@ jobs:
                  --set registry.retention.enabled=false
           render ${CHART_BASE} ${CHART_ACME} \
                  --set registry.auth.password=hunter2 \
-                 --set registry.retention.keepTags=5
+                 --set registry.retention.delay=30m
           # Scale-to-zero, at the interceptor the README installs and at one
           # somewhere else.
           render ${CHART_BASE} ${CHART_ACME} \
@@ -248,27 +248,30 @@ jobs:
           set -euo pipefail
           # zot validates its whole configuration at startup and exits, so a
           # config it dislikes is a CrashLoopBackOff that only the kind job
-          # notices, eight minutes in. The two fields worth checking are the
-          # ones that look alike and are not: `repositories` is a glob, while
-          # `keepTags.patterns` is a regex — and `**` in the regex field is
-          # "nothing to repeat", which zot refuses to start on.
+          # notices, eight minutes in. And the retention policy has one shape
+          # that is right: no `keepTags` at all, so zot never removes a tag on
+          # its own — that is the operator's prune pass, which knows what is
+          # running — while untagged manifests and orphaned referrers are
+          # still collected. A `keepTags` with a count deletes images
+          # environments run; one with only patterns keeps every tag forever.
           helm template kitchen charts/kitchen --namespace kitchen-system \
             ${CHART_BASE} ${CHART_ACME} -s templates/registry/configmap.yaml > /tmp/registry-cm.yaml
           python3 <<'CHECK'
-          import json, re, sys, yaml
+          import json, sys, yaml
 
           document = yaml.safe_load(open("/tmp/registry-cm.yaml").read().split("---", 1)[1])
           config = json.loads(document["data"]["config.json"])
-          for policy in config["storage"].get("retention", {}).get("policies", []):
-              for keep in policy.get("keepTags", []):
-                  for pattern in keep.get("patterns", []):
-                      try:
-                          re.compile(pattern)
-                      except re.error as err:
-                          sys.exit(f"::error::keepTags.patterns {pattern!r} is not a regex ({err}). "
-                                   "zot refuses to start on it. Note that repositories is a glob "
-                                   "and this field is not.")
-          print("the registry config parses, and every tag pattern is a valid regex")
+          policies = config["storage"].get("retention", {}).get("policies", [])
+          if not policies:
+              sys.exit("::error::the registry has no retention policy, so untagged manifests are never collected")
+          for policy in policies:
+              if "keepTags" in policy:
+                  sys.exit("::error::the registry's retention policy names keepTags, so zot would remove or "
+                           "pin tags itself. What the registry keeps is the operator's prune pass's decision.")
+              if policy.get("deleteUntagged") is not True or policy.get("deleteReferrers") is not True:
+                  sys.exit("::error::the registry's retention policy does not collect untagged manifests "
+                           "and orphaned referrers, so nothing the prune pass untags is ever reclaimed")
+          print("the registry config parses, and leaves tags to the operator while collecting what is untagged")
           CHECK
 
       # The registry authenticates nobody itself: the check runs the

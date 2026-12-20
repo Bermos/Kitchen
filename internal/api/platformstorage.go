@@ -113,6 +113,7 @@ func (s *Server) platformStorage(w http.ResponseWriter, req *http.Request) {
 
 	body.Store = s.storeHealth(ctx, claims.Items, usage, unmeasured)
 	body.Flows = s.flowLoss()
+	body.Registry = s.registryPrune(ctx)
 	writeJSON(w, http.StatusOK, body)
 }
 
@@ -131,6 +132,9 @@ type platformStorageBody struct {
 	// Flows is the follower's loss accounting: the other way ingest is lost,
 	// counted where the store cannot see it.
 	Flows *flowLossView `json:"flows,omitempty"`
+	// Registry is what the registry prune pass last did. Absent where the
+	// platform runs no registry of its own.
+	Registry *registryPruneView `json:"registry,omitempty"`
 
 	// UsageMessage says why no row carries a used figure.
 	UsageMessage string `json:"usageMessage,omitempty"`

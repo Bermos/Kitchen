@@ -4,16 +4,27 @@
 zot's configuration. Two parts of it are the whole reason zot is here rather
 than Distribution.
 
-`storage.retention` is the first: every build pushes a tag and nothing else
-ever deletes one, so a registry with no policy fills its volume and takes the
-platform's ability to build down with it. zot enforces the policy online.
-Distribution's garbage collector needs the registry stopped.
+`storage.retention` is the first: zot collects garbage online, where
+Distribution's collector needs the registry stopped. What it is told to collect
+is deliberately narrow. The policy names **no `keepTags`**, which in zot means
+"no tag retention": zot never removes a tag on its own. Deciding which tags go
+is the operator's registry prune pass, which keeps every image a Release or an
+unfinished build references and untags the rest; zot's part is reclaiming what
+nothing tags any more (`deleteUntagged`) and what is attached to something
+gone (`deleteReferrers`). zot ages an untagged manifest from its *push*, not
+from when it lost its tag, so the pass gives every image a Release needs a tag
+of its own rather than trusting a commit tag that a rebuild moves.
 
-The two pattern fields are deliberately spelled differently, and zot refuses to
-start if they are confused: `repositories` is a **glob** (`**` is every
-repository), while `keepTags.patterns` is a **regex** (`.*` is every tag). A
-`**` in the regex field is "nothing to repeat", and it fails config validation
-outright — which is a CrashLoopBackOff, not a warning.
+It was a count and a window once — the newest N tags per repository, plus
+anything pushed in the last few days — and that is precisely the judgement a
+registry cannot make: a rolled-back production, a quiet workload in a busy
+repository and an old preview lost their images to the count, while a month of
+superseded build caches was kept by the window (#650, #655). Do not add a
+`keepTags` back: one with only `patterns` keeps every tag forever, and one with
+a count deletes images the platform is running.
+
+`repositories` is a **glob** (`**` is every repository). zot refuses to start
+on a malformed pattern, which is a CrashLoopBackOff rather than a warning.
 
 `http.auth` is the second, and it is token authentication rather than
 accounts. The registry is published on the base domain, which puts it on the
@@ -63,14 +74,7 @@ data:
             {
               "repositories": ["**"],
               "deleteReferrers": true,
-              "deleteUntagged": true,
-              "keepTags": [
-                {
-                  "patterns": [".*"],
-                  "mostRecentlyPushedCount": {{ int .Values.registry.retention.keepTags }},
-                  "pushedWithin": {{ .Values.registry.retention.keepPushedWithin | quote }}
-                }
-              ]
+              "deleteUntagged": true
             }
           ]
         },

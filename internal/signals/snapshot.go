@@ -215,6 +215,14 @@ type PlatformFacts struct {
 	// itself broken for doing exactly what it was configured to do.
 	AuditLog bool
 
+	// MissingImages are the images a Release references that the registry
+	// prune pass did not find in the bundled registry, as
+	// `status.registryPrune.missing` records them, and RegistryPrunedAt is
+	// when that pass ran. Both are empty on an installation with no bundled
+	// registry, or before the first pass.
+	MissingImages    []kitchenv1alpha1.RegistryMissingImage
+	RegistryPrunedAt *time.Time
+
 	// RetentionDays is the longest telemetry retention in force, which is
 	// what the store's disk usage should be read against.
 	//

@@ -3379,6 +3379,8 @@ spec:
                     maximum: 65535
                     minimum: 1
                     type: integer
+                  prune:
+                    type: boolean
                   secretRef:
                     properties:
                       name:
@@ -3796,6 +3798,72 @@ spec:
                     type: string
                   host:
                     type: string
+                type: object
+              registryPrune:
+                properties:
+                  error:
+                    type: string
+                  kept:
+                    format: int32
+                    type: integer
+                  lastAttempt:
+                    format: date-time
+                    type: string
+                  lastPass:
+                    format: date-time
+                    type: string
+                  message:
+                    type: string
+                  missing:
+                    items:
+                      properties:
+                        environments:
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        image:
+                          type: string
+                        namespace:
+                          type: string
+                        project:
+                          type: string
+                        release:
+                          type: string
+                      required:
+                      - image
+                      - project
+                      - release
+                      type: object
+                    maxItems: 50
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  protected:
+                    format: int32
+                    type: integer
+                  removed:
+                    format: int32
+                    type: integer
+                  repositories:
+                    format: int32
+                    type: integer
+                  skipped:
+                    items:
+                      properties:
+                        reason:
+                          type: string
+                        repository:
+                          type: string
+                      required:
+                      - reason
+                      - repository
+                      type: object
+                    maxItems: 20
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  unmanaged:
+                    format: int32
+                    type: integer
                 type: object
               retention:
                 properties:

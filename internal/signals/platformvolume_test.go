@@ -86,7 +86,7 @@ func TestPlatformVolumeFillingWarnsAboutTheRegistryBeforeItRefusesPushes(t *test
 	expectDetail(t, finding, "builds fail to push their images")
 	expectDetail(t, finding, "Platform → Storage")
 	expectDetail(t, finding, "POST /platform/storage/claims/"+testRegistryClaim+"/resize")
-	expectDetail(t, finding, "registry.retention")
+	expectDetail(t, finding, "release retention")
 	if strings.HasSuffix(finding.Detail, "…") {
 		t.Fatalf("detail was truncated, so its lever was lost: %s", finding.Detail)
 	}
@@ -196,7 +196,7 @@ func TestPlatformVolumeFillingDoesNotOfferAResizeTheClassRefuses(t *testing.T) {
 		t.Fatalf("detail offers a resize the storage class refuses: %s", finding.Detail)
 	}
 	// Retention is still a lever when growing is not.
-	expectDetail(t, finding, "registry.retention")
+	expectDetail(t, finding, "release retention")
 }
 
 // The two inputs fail in the two ways the registry already handles: a

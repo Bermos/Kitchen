@@ -159,6 +159,10 @@ spec:
       name: {{ include "kitchen.registrySecretName" . }}
     tokenService: {{ include "kitchen.registryTokenFullname" . | quote }}
     tokenPort: {{ int .Values.registry.token.port }}
+    # Whether the operator untags what no Release or build needs. It follows
+    # the switch that turns zot's own collector on, because the two are one
+    # mechanism: the pass decides, the collector reclaims.
+    prune: {{ .Values.registry.retention.enabled }}
     {{- end }}
   objectStore:
     # The object store the chart runs, seeded and published by the operator:

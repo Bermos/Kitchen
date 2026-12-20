@@ -111,12 +111,19 @@ const SignalCorrelated ID = "platform.correlated"
 // p95 does not average, and a project whose one busy environment slowed is not
 // the same claim as a project with one finding on it. Raising both would put
 // two rows on the screen for one incident.
+//
+// release.image-missing is left out for the opposite reason: its common cause
+// is already known and named. Every finding of it comes from one registry
+// prune pass and is dated by that pass, so a registry that lost images in
+// three projects would otherwise read as three projects failing at the same
+// moment for no reason anybody can see.
 var correlationExcluded = map[ID]bool{
-	SignalErrorRate:         true,
-	SignalLatencyRegressed:  true,
-	SignalLatencyCorrelated: true,
-	SignalErrorCorrelated:   true,
-	SignalCorrelated:        true,
+	SignalErrorRate:           true,
+	SignalLatencyRegressed:    true,
+	SignalLatencyCorrelated:   true,
+	SignalErrorCorrelated:     true,
+	SignalCorrelated:          true,
+	SignalReleaseImageMissing: true,
 }
 
 func correlationSignals() []Signal {

@@ -257,6 +257,27 @@ type ImageRegistrySpec struct {
 	// +kubebuilder:default=8093
 	// +optional
 	TokenPort int32 `json:"tokenPort,omitempty"`
+
+	// Prune lets the operator remove from the bundled registry every image
+	// that nothing on the platform needs any more: no Release references it
+	// and no unfinished Build is producing it. It is what bounds the
+	// registry's volume, and it follows `spec.builds.releaseRetention` —
+	// keeping more Releases keeps more images, and an image a Release still
+	// references is never removed, however old.
+	//
+	// Absent means on, which is what an installation that predates the field
+	// gets. Off leaves every tag where it is; the registry still reclaims
+	// what nothing tags, so a registry that is not pruned grows by one image
+	// per build. It is the switch for investigating what the pruner did, not
+	// a retention setting — that is releaseRetention.
+	// +optional
+	Prune *bool `json:"prune,omitempty"`
+}
+
+// PruneEnabled reports whether the operator prunes the bundled registry.
+// Absent is on: the field arrived after installations that need it most.
+func (s ImageRegistrySpec) PruneEnabled() bool {
+	return s.Prune == nil || *s.Prune
 }
 
 // ObjectStoreSpec configures the object store the platform runs for itself:
@@ -1395,6 +1416,104 @@ type ImageRegistryStatus struct {
 	Connection string `json:"connection,omitempty"`
 }
 
+// RegistryPruneStatus is what the operator's last pass over the bundled
+// registry found and did.
+//
+// It is its own status field rather than part of ImageRegistryStatus because
+// the two have different writers: the Kitchen reconciler rewrites the
+// registry's status whole on every reconcile, and the pruner is a sweep that
+// runs on an interval of its own.
+type RegistryPruneStatus struct {
+	// LastPass is when the pruner last completed a pass, and every count
+	// and list below is that pass's.
+	// +optional
+	LastPass *metav1.Time `json:"lastPass,omitempty"`
+
+	// LastAttempt is when the pruner last tried. It is later than LastPass
+	// exactly when the latest attempt failed, and Error says why.
+	// +optional
+	LastAttempt *metav1.Time `json:"lastAttempt,omitempty"`
+
+	// Error is why the latest attempt did not complete, empty when it did.
+	// A pass that fails removes nothing, so a registry whose pass keeps
+	// failing grows by every build; the last completed pass's findings stay
+	// in place meanwhile rather than reading as resolved.
+	// +optional
+	Error string `json:"error,omitempty"`
+
+	// Repositories is how many repositories the last pass examined.
+	// +optional
+	Repositories int32 `json:"repositories,omitempty"`
+
+	// Kept is how many tags the last pass left in place.
+	// +optional
+	Kept int32 `json:"kept,omitempty"`
+
+	// Removed is how many tags the last pass removed: images nothing needs,
+	// superseded build caches, and the attestations of images that went.
+	// The registry reclaims the space behind them on its next collection.
+	// +optional
+	Removed int32 `json:"removed,omitempty"`
+
+	// Protected is how many images the last pass had to tag so the registry
+	// would keep them: a Release referencing a digest no tag points at any
+	// more, which is what a commit built twice leaves behind.
+	// +optional
+	Protected int32 `json:"protected,omitempty"`
+
+	// Unmanaged is how many tags were in a shape the platform never writes,
+	// and were left alone for that reason. Somebody pushed them by hand.
+	// +optional
+	Unmanaged int32 `json:"unmanaged,omitempty"`
+
+	// Skipped names the repositories the last pass could not finish, and
+	// why. A repository whose contents could not be read in full, or in
+	// which a needed image could not be protected, has nothing removed from
+	// it at all; one where only removing a tag failed keeps that tag and
+	// loses the rest.
+	// +optional
+	// +kubebuilder:validation:MaxItems=20
+	// +listType=atomic
+	Skipped []RegistryPruneSkip `json:"skipped,omitempty"`
+
+	// Missing is every image a Release references that the registry no
+	// longer has. An environment running one of them keeps working only
+	// while its nodes still hold the image; the next pod scheduled anywhere
+	// else cannot start. Deploying a newer commit, or rolling back to a
+	// Release whose image is still there, recovers it — rebuilding the same
+	// commit does not, because a commit's Release is reused.
+	// +optional
+	// +kubebuilder:validation:MaxItems=50
+	// +listType=atomic
+	Missing []RegistryMissingImage `json:"missing,omitempty"`
+
+	// Message is the one line a person reads.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// RegistryPruneSkip is one repository a pass left untouched.
+type RegistryPruneSkip struct {
+	Repository string `json:"repository"`
+	Reason     string `json:"reason"`
+}
+
+// RegistryMissingImage is one Release whose image is gone from the registry.
+type RegistryMissingImage struct {
+	// Project and Release name the Release, Namespace where it lives.
+	Project string `json:"project"`
+	Release string `json:"release"`
+	// +optional
+	Namespace string `json:"namespace,omitempty"`
+	// Image is the reference the Release holds, by digest.
+	Image string `json:"image"`
+	// Environments are the environments running the Release when the pass
+	// looked: the ones whose next pod will not start.
+	// +optional
+	// +listType=atomic
+	Environments []string `json:"environments,omitempty"`
+}
+
 // ObjectStoreStatus records what the operator did about the bundled object
 // store, on the same seed-once terms as ImageRegistryStatus: Connection is
 // written when the operator seeds it and read forever after as "this has
@@ -1455,6 +1574,12 @@ type KitchenStatus struct {
 	// and the Connection the operator seeded to point at it.
 	// +optional
 	Registry *ImageRegistryStatus `json:"registry,omitempty"`
+
+	// RegistryPrune is what the operator's last pass over the bundled
+	// registry did: what it kept, what it removed, and which Releases
+	// reference an image the registry no longer has.
+	// +optional
+	RegistryPrune *RegistryPruneStatus `json:"registryPrune,omitempty"`
 
 	// ObjectStore reports the bundled object store: where it is reached, and
 	// the Connection the operator seeded to point at it.

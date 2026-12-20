@@ -889,6 +889,7 @@ means it also surfaces on the environment's diagnostics strip.
 | `build.pod-pending` | build job pod unschedulable | job/pod status (API) |
 | `build.stalled` | a running build's job has never created a pod — admission, quota, anything the job controller retries forever | the `Stalled` condition the build reconciler writes, whose message carries the Job's newest warning event |
 | `build.failing-repeatedly` | N consecutive failures in one project | Build CRs |
+| `release.image-missing` | an environment runs a release whose image the registry prune pass did not find in the bundled registry — nothing has failed yet, and the next pod that has to pull it will. Deploying a newer commit, or rolling back to a release whose image is still there, recovers it; rebuilding the same commit does not, because a commit's release is reused. Left out of `platform.correlated`: its findings share one cause, the registry, and one date, the pass | `status.registryPrune.missing` on the Kitchen singleton, which the pass writes from the registry it just read |
 
 **Cross-project — the platform-cause detectors** (operator)
 
@@ -1098,6 +1099,7 @@ additive rather than a rewrite.
 | `platform.volume-filling` | — | ticket |
 | `pvc.filling` | ticket | ticket |
 | `pvc.pending` | — | ticket |
+| `release.image-missing` | ticket | ticket |
 | `route.rejected` | page | ticket |
 | `store.disk` | — | ticket |
 | `store.ingest-stalled` | — | ticket |

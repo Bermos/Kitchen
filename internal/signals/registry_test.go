@@ -43,6 +43,7 @@ var catalogueV1 = []ID{
 	SignalTunnelDown, SignalUnroutedHosts,
 	// Builds.
 	SignalBuildQueueBackedUp, SignalBuildPodPending, SignalBuildStalled, SignalBuildFailingRepeated,
+	SignalReleaseImageMissing,
 	// Cross-project. The third is rung 1 of the confidence ladder widened past
 	// HTTP: the same coincidence-in-time claim, over every other rule in this
 	// list rather than over the two that read the request rollup (#472).

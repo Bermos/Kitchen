@@ -41,6 +41,12 @@ const (
 	EventReleasePromoted   = "release.promoted"
 	EventReleaseRolledBack = "release.rolledBack"
 	EventReleasePruned     = "release.pruned"
+	// Images taken out of a project's registry repositories because no
+	// release and no unfinished build references them any more. It follows
+	// `release.pruned` — the release went first, and its image after — and
+	// is in the feed because an image disappearing is otherwise noticed only
+	// when something tries to pull it.
+	EventRegistryPruned = "registry.pruned"
 	// A release cut from the commit an environment was already running, with
 	// the project's settings as they stand now (#392). It is its own type
 	// beside `release.promoted` and `release.rolledBack` because it is the

@@ -380,7 +380,7 @@ var platformVolumeRoles = map[string]platformVolumeRole{
 	"registry": {
 		name:        "image registry",
 		consequence: "once it is full, builds fail to push their images and nothing new deploys",
-		lever:       "or keep fewer images with the chart's registry.retention values (keepTags, keepPushedWithin)",
+		lever:       "or keep fewer releases per project (the release retention in the build settings), since the registry keeps exactly the images releases reference",
 	},
 	"postgres": {
 		name:        "accounts database",

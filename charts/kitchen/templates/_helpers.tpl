@@ -1310,9 +1310,6 @@ does not run in.
 {{- if not .Values.registry.auth.username }}
 {{- fail "registry.auth.username is required when registry.enabled: the registry admits no anonymous access, because publishing it on the base domain puts it on the internet." }}
 {{- end }}
-{{- if lt (int .Values.registry.retention.keepTags) 1 }}
-{{- fail "registry.retention.keepTags must be at least 1: keeping no tags at all would delete the image every environment is currently running." }}
-{{- end }}
 {{- end }}
 {{- if and .Values.objectStore.enabled (not (get (default dict .Values.objectStore) "tls")) }}
 {{- fail "objectStore.tls values are missing: upgrade with --reset-then-reuse-values so new chart defaults are merged with existing overrides." }}

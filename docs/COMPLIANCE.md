@@ -2516,6 +2516,18 @@ minutes.
   digests to fetch them by — and deliberately not a copy of the evidence. A
   copy would be a second source of truth, and it is exactly the copy an
   installation leaving Kitchen would lose.
+- **Evidence in the bundled registry lives exactly as long as the image it is
+  about.** The registry prune pass keeps an attestation while it keeps the
+  attestation's subject — every image a Release references — and removes it
+  with the image, because evidence about a digest nothing can run any more
+  answers no question anybody will ask. The one exception runs the other way:
+  an image a Release still references that the registry has lost keeps its
+  attestations, since they are then what is left to say what it was. So
+  `builds.releaseRetention` is the evidence horizon for images too, and an
+  institution that must keep evidence for longer than it keeps Releases keeps
+  more Releases, or points its projects at a registry it retains itself. Each
+  pass that removes anything writes one `retention` audit record, change
+  `registry-prune`, naming every tag before it removes it.
 - **One commit is one build and several artifacts.** `status.artifact` is the
   project's own image and nothing else's; each row of `status.workloads` has
   its own. Anything that answers a question about "the build's evidence" has

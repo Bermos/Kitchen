@@ -326,6 +326,13 @@ the health of the one database Kitchen runs itself:
            "usedFraction": 0.89, "claim": "data-kitchen-clickhouse-0",
            "rowsPerSecond": 42, "retentionDays": 30},
  "flows": {"events": 0, "notices": 0, "reconnects": 0, "windowSeconds": 3600, "lossless": true},
+ "registry": {"enabled": true, "releaseRetention": 10, "lastPass": "2026-12-20T12:00:00Z",
+              "repositories": 31, "kept": 96, "removed": 412, "protected": 1, "unmanaged": 2,
+              "missing": [{"project": "shop", "release": "shop-rel-0c1d2e3f4a5b",
+                           "namespace": "kitchen-system",
+                           "image": "registry.apps.example.com/shop:0c1d2e3f4a5b@sha256:…",
+                           "environments": ["shop-production"]}],
+              "message": "31 repositories: 96 tags kept, 412 removed, 1 images tagged so the registry keeps them; …"},
  "usageMessage": "this installation has no telemetry store, so how full each volume is is unknown rather than zero …"}
 ```
 
@@ -429,6 +436,37 @@ from, which is the horizon past which the store deliberately holds nothing.
 `/platform/ingest` because losing rows before they are written and running out
 of disk to write them to are the same problem seen from two ends.
 
+`registry` is what the operator's registry prune pass last did to the bundled
+registry, and it is on this screen because the registry's volume is the number
+the pass exists to keep down. The pass runs every fifteen minutes and keeps
+exactly what the platform still needs — every image a Release references, every
+image a build in progress is pushing, each project's current build cache, the
+attestations of all of those, and any tag in a shape Kitchen never writes — and
+removes every other tag, after which the registry reclaims the space itself.
+`releaseRetention` is carried beside the counts because it is the lever: a
+Release is kept while an environment runs it or while it is among the newest
+that many of its project, so it decides how many images the registry keeps.
+`protected` counts the images this pass gave a `kitchen-keep-<digest>` tag:
+every image a Release or a build needs gets one the first time a pass sees it,
+because zot deletes an untagged manifest once its *push* is older than the
+retention delay, and a commit tag moves when the commit is built again.
+`unmanaged` counts tags it left alone because Kitchen never writes that shape; a
+tag shaped like a commit is Kitchen's shape whoever pushed it. `skipped` names
+repositories the pass could not finish and why — one that could not be read in
+full, or in which a needed image could not be protected, has nothing removed
+from it. `missing` lists images a Release references that the registry no
+longer holds, the ones an environment is running first; such an environment
+also carries `release.image-missing`, because the next pod that has to pull the
+image will fail. Deploying a newer commit, or rolling back to a release whose
+image is still there, recovers it — rebuilding the same commit does not, since
+a commit's release is reused. `lastPass` is the last pass that completed and
+every count is its; `lastAttempt` is later, and `error` says why, exactly when
+the latest attempt failed, which removes nothing. Each pass that removes
+anything writes one audit record (`retention`, change `registry-prune`) before
+it removes it, and a pass the audit log refuses removes nothing. The block is
+absent where the platform runs no registry of its own; `enabled: false` is
+`spec.registry.prune` turned off, which leaves every tag where it is.
+
 **The platform's own volumes have a signal of their own**, beside the store's.
 Every row carrying a `resize` block other than the store's — the bundled
 registry's, the accounts database's Postgres, the object store's — is judged by
@@ -442,8 +480,9 @@ pushes — and the registry has been seen refusing pushes with `ENOSPC` at a
 reading of 85% on a 20Gi volume. The finding is scoped to the claim, lands on
 this screen's row, and says what stops when the volume is full (for the
 registry, builds fail to push their images) and what to do about it: grow it
-here, which is the route below, or — for the registry — keep fewer images with
-the chart's `registry.retention` values (`keepTags`, `keepPushedWithin`). A
+here, which is the route below, or — for the registry — keep fewer releases
+per project with `builds.releaseRetention`, since the registry keeps exactly
+the images a Release references (see `registry` above). A
 volume whose storage class admits no expansion is not offered the resize. A
 volume with no `usage` is not judged at all: an unmeasured disk is not a full
 one. The store's volume is left to `store.disk`, which knows the retention
