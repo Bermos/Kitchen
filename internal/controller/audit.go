@@ -59,4 +59,8 @@ const (
 	// tags no Release and no unfinished build needs. Nobody asks for it, so
 	// it is the pass's own name.
 	actorRegistryPrune = "registry-prune"
+	// actorPreviewPauseSweep attributes the pauses the staleness sweep makes
+	// (#656): a preview nothing was deployed to for the platform's period,
+	// paused because nobody asked for it to keep running.
+	actorPreviewPauseSweep = "previewpause"
 )

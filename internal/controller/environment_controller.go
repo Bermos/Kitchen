@@ -313,6 +313,16 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{Requeue: true}, nil
 	}
 
+	// A paused preview is answered before its Release is read, because its
+	// Release may be gone: a pause is what lets retention take it (#656).
+	if env.IsPaused() {
+		return r.reconcilePaused(ctx, env, project)
+	}
+	// Absent is the ordinary state, like ClaimsBound's: a condition every
+	// running environment carried saying "not paused" would be noise. Every
+	// path below writes the status, so a resume takes it off on its first pass.
+	clearPausedCondition(env, time.Now())
+
 	release, halt, err := r.releaseOf(ctx, env)
 	if release == nil {
 		return halt, err

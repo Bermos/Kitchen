@@ -557,6 +557,16 @@ func (s *Server) routes() []route {
 		// have a commit to push.
 		{"POST /api/v1/environments/{name}/redeploy", s.redeployEnvironment,
 			onProject(access.ProjectDeveloper, ofEnvironment, "redeploying an environment")},
+		// Pausing a preview and bringing it back (#656). A developer's write,
+		// the bar redeploying sets: both decide what runs behind a preview's
+		// URL, and resuming one whose release was pruned starts a build,
+		// which is a developer's already. The platform pauses previews
+		// nobody is pushing to on its own; these are the same state reached
+		// by a person, and the way back from either.
+		{"POST /api/v1/environments/{name}/pause", s.pauseEnvironment,
+			onProject(access.ProjectDeveloper, ofEnvironment, "pausing a preview")},
+		{"POST /api/v1/environments/{name}/resume", s.resumeEnvironment,
+			onProject(access.ProjectDeveloper, ofEnvironment, "resuming a preview")},
 		{"GET /api/v1/environments/{name}/logs", s.environmentLogs,
 			onProject(access.ProjectViewer, ofEnvironment, "reading an environment's logs")},
 		{"GET /api/v1/environments/{name}/workload", s.environmentWorkload,

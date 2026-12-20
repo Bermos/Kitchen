@@ -143,6 +143,13 @@ spec:
                                         # nothing and leaves it to each project, whose own default is none;
                                         # build lets a fork's commit be compiled and lets nothing publish one;
                                         # none refuses fork pull requests estate-wide
+    pauseAfter: 168h                    # how long a preview may go without a new deploy before it is
+                                        # paused (Environment spec.paused): the latest of its last deploy,
+                                        # its last resume and the newest build of its pull request — a visit
+                                        # does not count.
+                                        # A paused preview's release is not kept by retention. 0s is off;
+                                        # anything else below 1h reads as 1h; absent is the default, not
+                                        # off. Production and stages are never paused
   appNamespaces:
     podSecurity: privileged             # privileged | baseline | restricted — the Pod Security level the
                                         # operator labels every kitchen-<project> namespace with. Set rather
@@ -2113,6 +2120,14 @@ spec:
     branch: feat/checkout
     forkRepo: stranger/my-shop          # set only for a preview of a pull request from a fork, which exists
                                         # only where the project set previews.forks: full
+  paused:                               # set while a preview is paused (refused at admission on anything
+                                        # but a preview). Its workloads go to zero, its CronJobs are
+                                        # suspended, and its release is no longer kept by retention.
+                                        # Routing a build of the pull request to it takes this off
+    reason: Stale                       # Stale — the platform's own, after Kitchen previews.pauseAfter
+                                        # with no deploy | Requested — somebody, through the API
+    by: previewpause                    # the API caller, or previewpause for the platform's own
+    at: "2026-12-20T12:00:00Z"
   dataClass: internal                   # ceiling this environment is rated to hold — the promotion
                                         # rule refuses a project classified above it; absent = unrated
   residency: CH                         # declared location of its data; absent inherits
@@ -2124,7 +2139,11 @@ spec:
                                         # must not be one whoever deploys into it can point previews at.
                                         # The owners' declaration, on the same endpoint as the bar
 status:
-  phase: Live                           # Pending | Deploying | Live | Degraded | Terminating
+  phase: Live                           # Pending | Deploying | Live | Degraded | Paused | Terminating —
+                                        # Paused is a preview with spec.paused set, also said on a Paused
+                                        # condition (reason Stale | Requested) whose message is the
+                                        # sentence the pull request's comment carries, and on GitHub its
+                                        # inactive deployment status (GitLab has none that means it)
   url: https://my-shop-pr-42.apps.example.com
                                         # empty exactly when the environment has no public address:
                                         # a preview the platform refused to publish, or any
@@ -2134,6 +2153,9 @@ status:
                                         # observed from the Deployment the autoscaler moves, not decided
                                         # here — and it is the signal a claim's preview infrastructure
                                         # parks and wakes on
+  resumedAt: "2026-12-21T09:00:00Z"     # when a pause last came off this preview — a resume, a push, a
+                                        # redeploy, a move or an applied promotion. One of the instants the staleness clock runs
+                                        # from, so a resumed preview gets a whole pauseAfter
   history:                              # how past releases stopped being current,
     - release: my-shop-rel-000041       # newest first, last 10
       from: "2026-08-13T09:12:00Z"      # when it became / stopped being current
@@ -3439,7 +3461,8 @@ repository without overwriting each other:
   build's page in the dashboard.
 - **A deployment per Environment**, named after the Environment, carrying the URL:
   `in_progress` while the workload comes up, `success` once it is available, `failure`
-  when the environment went `Degraded`, `inactive` when a preview is torn down. Previews
+  when the environment went `Degraded`, `inactive` when a preview is torn down or paused
+  (GitHub only: GitLab has no status that means it, and writes nothing). Previews
   are marked transient, production is marked production.
 - **One comment per preview**, rewritten in place on every push rather than appended to,
   found by an invisible `<!-- kitchen-preview: <environment> -->` marker and thereafter

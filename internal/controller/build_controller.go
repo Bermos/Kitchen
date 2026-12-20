@@ -2143,10 +2143,27 @@ func (r *BuildReconciler) ensureEnvironment(
 	if err != nil {
 		return err
 	}
+	// A new commit routed to a paused preview resumes it (#656): somebody is
+	// pushing to the pull request again, which is exactly the thing whose
+	// absence paused it. The same holds for a rebuild of the very commit it
+	// was paused on — what resuming a preview whose Release retention took
+	// asks for — which resolves to the Release name it already holds.
+	paused := env.Spec.Paused
 	if env.Spec.ReleaseRef.Name == releaseName {
-		return nil
+		if paused == nil {
+			return nil
+		}
+		return r.resumeRoutedPreview(ctx, env, project, build)
 	}
 	outgoing := env.Spec.ReleaseRef.Name
+	if paused != nil {
+		if err := r.Audit.Record(ctx, previewResumedByBuild(env, paused, build)); err != nil {
+			return err
+		}
+		if err := MarkResumed(ctx, r.Client, env, time.Now()); err != nil {
+			return err
+		}
+	}
 	if err := r.Audit.Record(ctx, audit.Transition{
 		Object:      env,
 		Kind:        audit.KindEnvironment,
@@ -2161,8 +2178,13 @@ func (r *BuildReconciler) ensureEnvironment(
 		return err
 	}
 	env.Spec.ReleaseRef = kitchenv1alpha1.ReleaseReference{Name: releaseName}
+	env.Spec.Paused = nil
 	if err := r.Update(ctx, env); err != nil {
 		return err
+	}
+	if paused != nil {
+		r.Activity.Record(ctx, PreviewResumedEvent(env, "",
+			fmt.Sprintf("%s resumed: build %s deployed a new commit to it", envName, buildName)))
 	}
 	r.Activity.Record(ctx, clickhouse.Event{
 		Type:        clickhouse.EventReleasePromoted,
@@ -2175,6 +2197,48 @@ func (r *BuildReconciler) ensureEnvironment(
 		return r.Status().Update(ctx, env)
 	}
 	return nil
+}
+
+// resumeRoutedPreview takes the pause off a preview whose build produced the
+// Release it already names: a rebuild of the commit it was paused on, which is
+// what resuming one whose Release was pruned asks for (#656).
+func (r *BuildReconciler) resumeRoutedPreview(
+	ctx context.Context,
+	env *kitchenv1alpha1.Environment,
+	project *kitchenv1alpha1.Project,
+	build *kitchenv1alpha1.Build,
+) error {
+	paused := env.Spec.Paused
+	if err := r.Audit.Record(ctx, previewResumedByBuild(env, paused, build)); err != nil {
+		return err
+	}
+	if err := MarkResumed(ctx, r.Client, env, time.Now()); err != nil {
+		return err
+	}
+	env.Spec.Paused = nil
+	if err := r.Update(ctx, env); err != nil {
+		return err
+	}
+	logf.FromContext(ctx).Info("a build resumed a paused preview",
+		"environment", env.Name, "project", project.Name, "build", build.Name)
+	r.Activity.Record(ctx, PreviewResumedEvent(env, "",
+		fmt.Sprintf("%s resumed: build %s deployed its commit again", env.Name, build.Name)))
+	return nil
+}
+
+// previewResumedByBuild is the audit record of a build bringing a paused
+// preview back.
+func previewResumedByBuild(
+	env *kitchenv1alpha1.Environment,
+	paused *kitchenv1alpha1.EnvironmentPause,
+	build *kitchenv1alpha1.Build,
+) audit.Transition {
+	transition := ResumedTransition(env, paused,
+		fmt.Sprintf("preview %s was resumed: build %s routed a release to it", env.Name, build.Name))
+	transition.Controller = actorBuildController
+	transition.Correlation = correlationFor(build)
+	transition.Details["build"] = build.Name
+	return transition
 }
 
 // previewsEnabled reports whether the project wants preview environments.

@@ -446,6 +446,55 @@ type PlatformPreviewsSpec struct {
 	// +kubebuilder:default=full
 	// +optional
 	ForksMax ForkPolicy `json:"forksMax,omitempty"`
+
+	// PauseAfter is how long a preview may go without a new deploy before the
+	// platform pauses it (#656): its workloads to zero, its scheduled jobs
+	// suspended, its dedicated backing services parked — and its Release no
+	// longer kept by release retention on its account, so a preview nobody
+	// is pushing to stops pinning images in the registry.
+	//
+	// The clock runs from the later of when the preview's current Release
+	// became current and the newest build of its pull request. A visit does
+	// not reset it: the question is whether the change under review is still
+	// moving, not whether somebody looked at it. A new commit brings the
+	// preview back, and so does resuming it from the dashboard or the CLI.
+	//
+	// Seven days is the default. `0s` turns auto-pause off; anything else
+	// below an hour is read as an hour, which is what keeps a typo from
+	// pausing every preview on the platform at once. Production and stage
+	// environments are never paused, whatever this says.
+	//
+	// It is a pointer for the reason the image poll's interval is one: that
+	// zero is a setting, and a duration serialized as an absent field would
+	// have the default applied back over it.
+	// +kubebuilder:default="168h"
+	// +optional
+	PauseAfter *metav1.Duration `json:"pauseAfter,omitempty"`
+}
+
+// DefaultPreviewPauseAfter is how long a preview may go without a deploy when
+// the singleton says nothing — the compiled-in twin of the CRD default, which
+// an installation written before the field existed does not carry.
+const DefaultPreviewPauseAfter = 7 * 24 * time.Hour
+
+// MinimumPreviewPauseAfter is the floor under anything but zero.
+const MinimumPreviewPauseAfter = time.Hour
+
+// EffectivePauseAfter is the staleness period in force, and 0 for auto-pause
+// that is off. A singleton written before the field existed pauses at the
+// default rather than never.
+func (s PlatformPreviewsSpec) EffectivePauseAfter() time.Duration {
+	if s.PauseAfter == nil {
+		return DefaultPreviewPauseAfter
+	}
+	switch after := s.PauseAfter.Duration; {
+	case after <= 0:
+		return 0
+	case after < MinimumPreviewPauseAfter:
+		return MinimumPreviewPauseAfter
+	default:
+		return after
+	}
 }
 
 // DefaultPreviewsPerProject is the ceiling a project gets when the singleton

@@ -25,6 +25,7 @@ number some events have (a finished build's duration in seconds, a scheduled
 run's). Types:
 `build.succeeded`, `build.failed`, `build.skipped`, `release.promoted`, `release.rolledBack`,
 `release.redeployed`, `preview.created`, `preview.removed`, `preview.refused`,
+`preview.paused`, `preview.resumed`,
 `project.created`, `project.deleted`,
 `claim.created`, `claim.deleted`, `claim.bound`, `claim.failed`,
 `binding.requested`, `binding.approved`, `binding.denied`,

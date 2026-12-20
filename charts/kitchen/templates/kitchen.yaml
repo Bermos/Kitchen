@@ -137,6 +137,9 @@ spec:
     # materializes a backing service per claim per preview. Production and
     # anything promoted are never counted. `0` is no ceiling at all.
     maxPerProject: {{ int .Values.kitchen.previews.maxPerProject }}
+    # How long a preview may go without a new deploy before it is paused and
+    # stops keeping its release. `0s` is never.
+    pauseAfter: {{ .Values.kitchen.previews.pauseAfter | quote }}
   appNamespaces:
     # The Pod Security level the operator labels each project's namespace
     # with. Set rather than inherited: the cluster default decides whether

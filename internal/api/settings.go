@@ -21,8 +21,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -90,8 +92,18 @@ type settingsView struct {
 	// It is always one of the three words: a singleton predating the field
 	// reads as `full`, which is what the platform actually does with it.
 	PreviewsForksMax string `json:"previewsForksMax"`
-	LogRetentionDays int32  `json:"logRetentionDays,omitempty"`
-	GatewayAddress   string `json:"gatewayAddress,omitempty"`
+	// PreviewsPauseAfter is `spec.previews.pauseAfter`: how long a preview
+	// may go without a new deploy before the platform pauses it (#656), as a
+	// Go duration — `168h` by default, `0s` when auto-pause is off.
+	//
+	// It is reported as the sweep actually applies it, so a singleton that
+	// predates the field reads as the seven-day default rather than as off,
+	// and no omitempty for the reason the preview ceiling carries none: `0s`
+	// is a setting, and a dashboard has to tell it from an API too old to
+	// have the field.
+	PreviewsPauseAfter string `json:"previewsPauseAfter"`
+	LogRetentionDays   int32  `json:"logRetentionDays,omitempty"`
+	GatewayAddress     string `json:"gatewayAddress,omitempty"`
 	// PublicAddresses is `spec.ingress.publicAddresses`: where the internet
 	// reaches this platform, when a router forwards to the Gateway from an
 	// address the cluster never sees. It is here beside the Gateway's own
@@ -163,6 +175,7 @@ func newSettingsView(kitchen *kitchenv1alpha1.Kitchen) settingsView {
 		ReleaseRetention:      kitchen.Spec.Builds.ReleaseRetention,
 		PreviewsMaxPerProject: kitchen.Spec.Previews.EffectiveMaxPerProject(),
 		PreviewsForksMax:      string(kitchen.Spec.Previews.EffectiveForksMax()),
+		PreviewsPauseAfter:    compactDuration(kitchen.Spec.Previews.EffectivePauseAfter()),
 		LogRetentionDays:      kitchen.Spec.Observability.ClickHouse.RetentionDays,
 		GatewayAddress:        kitchen.Status.GatewayAddress,
 		PublicAddresses:       kitchen.Spec.Ingress.PublicAddresses,
@@ -232,6 +245,11 @@ type patchSettingsRequest struct {
 	// request: `none`, `build` or `full`. A pointer like the rest, so a
 	// request that does not mention it cannot clear it.
 	PreviewsForksMax *string `json:"previewsForksMax"`
+	// PreviewsPauseAfter is how long a preview may go without a new deploy
+	// before the platform pauses it, as a Go duration (`168h`, `72h`). `0s`
+	// turns auto-pause off. A pointer like the rest, so a request that does
+	// not mention it cannot clear it.
+	PreviewsPauseAfter *string `json:"previewsPauseAfter"`
 	// BackupSchedule, BackupSuspend, BackupKeepLast and BackupKeepDays are
 	// the scheduled backup's ordinary settings: when it runs, whether it is
 	// paused, and how much of the destination survives a prune. The
@@ -328,29 +346,8 @@ func (s *Server) patchSettings(w http.ResponseWriter, req *http.Request) {
 		}
 		kitchen.Spec.Builds.ReleaseRetention = *body.ReleaseRetention
 	}
-	if body.PreviewsMaxPerProject != nil {
-		// Zero is a setting here and not a mistake: an installation with room
-		// to spare can say its previews are unbounded, which is what every
-		// installation had before this field existed. Negative is not a
-		// setting.
-		if *body.PreviewsMaxPerProject < 0 {
-			badRequest(w, "previewsMaxPerProject cannot be negative (got %d); 0 is no ceiling at all",
-				*body.PreviewsMaxPerProject)
-			return
-		}
-		kitchen.Spec.Previews.MaxPerProject = body.PreviewsMaxPerProject
-	}
-	if body.PreviewsForksMax != nil {
-		forks := kitchenv1alpha1.ForkPolicy(strings.TrimSpace(*body.PreviewsForksMax))
-		switch forks {
-		case kitchenv1alpha1.ForkPolicyNone, kitchenv1alpha1.ForkPolicyBuild, kitchenv1alpha1.ForkPolicyFull:
-			kitchen.Spec.Previews.ForksMax = forks
-		default:
-			badRequest(w, "previewsForksMax must be none, build or full (got %q): it is the most "+
-				"any project may give a pull request from a fork, and a project's own default is none",
-				*body.PreviewsForksMax)
-			return
-		}
+	if !applyPreviewSettings(w, kitchen, body) {
+		return
 	}
 	if body.LogRetentionDays != nil {
 		if *body.LogRetentionDays < 1 {
@@ -471,6 +468,86 @@ func buildCeiling(w http.ResponseWriter, field, value string) (string, bool) {
 		return "", false
 	}
 	return trimmed, true
+}
+
+// applyPreviewSettings writes the three statements about previews a settings
+// patch may carry — how many, from whose forks, and how long a quiet one keeps
+// running — onto the singleton, answering false once it has refused one.
+func applyPreviewSettings(w http.ResponseWriter, kitchen *kitchenv1alpha1.Kitchen, body patchSettingsRequest) bool {
+	if body.PreviewsMaxPerProject != nil {
+		// Zero is a setting here and not a mistake: an installation with room
+		// to spare can say its previews are unbounded, which is what every
+		// installation had before this field existed. Negative is not a
+		// setting.
+		if *body.PreviewsMaxPerProject < 0 {
+			badRequest(w, "previewsMaxPerProject cannot be negative (got %d); 0 is no ceiling at all",
+				*body.PreviewsMaxPerProject)
+			return false
+		}
+		kitchen.Spec.Previews.MaxPerProject = body.PreviewsMaxPerProject
+	}
+	if body.PreviewsForksMax != nil {
+		forks := kitchenv1alpha1.ForkPolicy(strings.TrimSpace(*body.PreviewsForksMax))
+		switch forks {
+		case kitchenv1alpha1.ForkPolicyNone, kitchenv1alpha1.ForkPolicyBuild, kitchenv1alpha1.ForkPolicyFull:
+			kitchen.Spec.Previews.ForksMax = forks
+		default:
+			badRequest(w, "previewsForksMax must be none, build or full (got %q): it is the most "+
+				"any project may give a pull request from a fork, and a project's own default is none",
+				*body.PreviewsForksMax)
+			return false
+		}
+	}
+	if body.PreviewsPauseAfter != nil {
+		after, ok := previewPauseAfter(w, *body.PreviewsPauseAfter)
+		if !ok {
+			return false
+		}
+		kitchen.Spec.Previews.PauseAfter = after
+	}
+	return true
+}
+
+// previewPauseAfter is the staleness period as the caller wrote it: a Go
+// duration of at least an hour, or zero for auto-pause off.
+//
+// The bounds are the ones EffectivePauseAfter applies, enforced here as well so
+// that the refusal names the field rather than the sweep quietly reading a
+// minute as an hour.
+func previewPauseAfter(w http.ResponseWriter, value string) (*metav1.Duration, bool) {
+	trimmed := strings.TrimSpace(value)
+	after, err := time.ParseDuration(trimmed)
+	if err != nil {
+		badRequest(w, "previewsPauseAfter must be a duration like 168h or 72h (got %q); "+
+			"0s turns auto-pause off", value)
+		return nil, false
+	}
+	switch {
+	case after < 0:
+		badRequest(w, "previewsPauseAfter cannot be negative (got %q); 0s turns auto-pause off", value)
+		return nil, false
+	case after > 0 && after < kitchenv1alpha1.MinimumPreviewPauseAfter:
+		badRequest(w, "previewsPauseAfter must be at least %s (got %q): a shorter period would pause a "+
+			"preview while its reviewer is still reading it. 0s turns auto-pause off",
+			compactDuration(kitchenv1alpha1.MinimumPreviewPauseAfter), value)
+		return nil, false
+	}
+	return &metav1.Duration{Duration: after}, true
+}
+
+// compactDuration writes a period the way somebody would type it: `168h`
+// rather than `168h0m0s`.
+func compactDuration(d time.Duration) string {
+	switch {
+	case d == 0:
+		return "0s"
+	case d%time.Hour == 0:
+		return fmt.Sprintf("%dh", d/time.Hour)
+	case d%time.Minute == 0:
+		return fmt.Sprintf("%dm", d/time.Minute)
+	default:
+		return d.String()
+	}
 }
 
 // lastOperatorRefusal is what a write that would leave the platform with no
@@ -618,6 +695,7 @@ func changedSettingsFields(body patchSettingsRequest) []string {
 		{"releaseRetention", body.ReleaseRetention != nil},
 		{"previewsMaxPerProject", body.PreviewsMaxPerProject != nil},
 		{"previewsForksMax", body.PreviewsForksMax != nil},
+		{"previewsPauseAfter", body.PreviewsPauseAfter != nil},
 		{"logRetentionDays", body.LogRetentionDays != nil},
 		{"backupSchedule", body.BackupSchedule != nil},
 		{"backupSuspend", body.BackupSuspend != nil},

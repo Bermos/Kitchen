@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -2335,6 +2336,9 @@ func (s *Server) getEnvironment(w http.ResponseWriter, req *http.Request) {
 		revision := newRevisionView(build, links)
 		view.Git = &revision
 	}
+	if name := env.Spec.ReleaseRef.Name; name != "" {
+		view.ReleaseMissing = apierrors.IsNotFound(s.get(ctx, name, &kitchenv1alpha1.Release{}))
+	}
 	writeJSON(w, http.StatusOK, view)
 }
 
@@ -2533,14 +2537,34 @@ func (s *Server) pointEnvironmentAt(
 		return false
 	}
 
+	// Asking for a release to run on a paused preview is asking for it to
+	// run (#656): a redeploy, a rollback or a move takes the pause off the
+	// way a push does, and is recorded as the resume it is. Otherwise the
+	// answer would say the preview is deploying while nothing starts.
+	caller, _ := CallerFrom(ctx)
+	was := env.Spec.Paused
+	resumed := ""
+	if env.IsPaused() {
+		resumed = fmt.Sprintf("preview %s was resumed: it was %s release %s", env.Name, move.verb, release.Name)
+		if !s.recorded(w, req, controller.ResumedTransition(env, was, resumed)) {
+			return false
+		}
+		// The clock before the pause comes off; controller.MarkResumed says
+		// why the order matters.
+		if err := controller.MarkResumed(ctx, s.Client, env, time.Now()); err != nil {
+			s.writeError(w, err)
+			return false
+		}
+	}
+
 	patch := client.MergeFrom(env.DeepCopy())
 	env.Spec.ReleaseRef = kitchenv1alpha1.ReleaseReference{Name: release.Name}
+	env.Spec.Paused = nil
 	if err := s.Client.Patch(ctx, env, patch); err != nil {
 		s.writeError(w, err)
 		return false
 	}
 
-	caller, _ := CallerFrom(ctx)
 	// Persist what the audit log line above already knows: how the outgoing
 	// release stopped being current, and who moved the environment off it.
 	base := env.DeepCopy()
@@ -2563,6 +2587,9 @@ func (s *Server) pointEnvironmentAt(
 		Message:     fmt.Sprintf("%s %s release %s", env.Name, move.verb, release.Name),
 		Actor:       callerName(caller),
 	})
+	if resumed != "" {
+		s.Activity.Record(ctx, controller.PreviewResumedEvent(env, callerName(caller), resumed))
+	}
 	return true
 }
 

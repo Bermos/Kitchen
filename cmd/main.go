@@ -482,10 +482,11 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&controller.ReleaseReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Activity: recorder,
-		Audit:    auditor,
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Activity:  recorder,
+		Audit:     auditor,
+		APIReader: mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Release")
 		os.Exit(1)
@@ -788,6 +789,19 @@ func main() {
 		API:      registryclient.Factory(registryAccounts),
 	}); err != nil {
 		setupLog.Error(err, "unable to add the registry prune pass to manager")
+		os.Exit(1)
+	}
+
+	// The preview pause sweep (#656): a preview nothing has been deployed to
+	// for `spec.previews.pauseAfter` is paused, so that it stops running and
+	// stops pinning its release. Leader-elected, and it idles when the
+	// setting is 0s, so it is added unconditionally like the poll above.
+	if err := mgr.Add(&controller.PreviewPauseSweeper{
+		Client:   mgr.GetClient(),
+		Audit:    auditor,
+		Activity: recorder,
+	}); err != nil {
+		setupLog.Error(err, "unable to add the preview pause sweep to manager")
 		os.Exit(1)
 	}
 

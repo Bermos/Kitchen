@@ -229,6 +229,7 @@ var _ = Describe("Promotion Controller", func() {
 			&kitchenv1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: stagingEnv, Namespace: namespace}},
 			&kitchenv1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: prodEnv, Namespace: namespace}},
 			&kitchenv1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: "stranger-env", Namespace: namespace}},
+			&kitchenv1alpha1.Environment{ObjectMeta: metav1.ObjectMeta{Name: projectName + "-pr-5", Namespace: namespace}},
 			&kitchenv1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: releaseA, Namespace: namespace}},
 			&kitchenv1alpha1.Build{ObjectMeta: metav1.ObjectMeta{Name: projectName + "-bld-a", Namespace: namespace}},
 			&kitchenv1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: projectName, Namespace: namespace}},
@@ -276,6 +277,35 @@ var _ = Describe("Promotion Controller", func() {
 		// The artifact carries both records: the decision, and the deployment.
 		Expect(registry.predicates).To(ContainElement(attestation.PredicatePromotionDecision))
 		Expect(registry.predicates).To(ContainElement(attestation.PredicateDeployment))
+	})
+
+	// A preview inherits requirements from the platform's preview policy
+	// environment, so a redeploy or a move of a paused one is a Promotion, and
+	// it is the Promotion applying that resumes it (#656) — the same as the
+	// direct routes, or the preview would move to the new release and stay at
+	// zero.
+	It("resumes a paused preview when a promotion onto it applies", func() {
+		previewEnv := projectName + "-pr-5"
+		env := environmentWith(previewEnv, &kitchenv1alpha1.EnvironmentRequirements{
+			BundleDigest: policy.Digest(policy.DefaultBundle()),
+		})
+		env.Spec.Type = kitchenv1alpha1.EnvironmentPreview
+		env.Spec.Preview = &kitchenv1alpha1.PreviewInfo{PullRequest: 5, Branch: "feat/quiet"}
+		env.Spec.Paused = PauseSpec(kitchenv1alpha1.PauseStale, actorPreviewPauseSweep, time.Now().Add(-time.Hour))
+		Expect(k8sClient.Create(ctx, env)).To(Succeed())
+		Expect(k8sClient.Create(ctx, newPromotion("promo-allowed", previewEnv))).To(Succeed())
+
+		reconcileOnce("promo-allowed")
+
+		promotion := &kitchenv1alpha1.Promotion{}
+		Expect(k8sClient.Get(ctx, key("promo-allowed"), promotion)).To(Succeed())
+		Expect(promotion.Status.Phase).To(Equal(kitchenv1alpha1.PromotionApplied))
+
+		Expect(k8sClient.Get(ctx, key(previewEnv), env)).To(Succeed())
+		Expect(env.Spec.ReleaseRef.Name).To(Equal(releaseA))
+		Expect(env.Spec.Paused).To(BeNil(), "an applied promotion resumes the preview it lands on")
+		Expect(env.Status.ResumedAt).NotTo(BeNil(), "and restarts its clock, or the next sweep pauses it again")
+		Expect(env.Status.History).To(HaveLen(1))
 	})
 
 	It("fails an ungated promotion whose project's class exceeds the environment's", func() {

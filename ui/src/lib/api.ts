@@ -377,6 +377,28 @@ export interface Redeploy {
   message: string;
 }
 
+/** Why a preview is paused, and by whom (#656). `Stale` is the platform's
+ * own pause after a quiet `previewsPauseAfter`; `Requested` is a person's. */
+export interface PreviewPause {
+  reason: "Stale" | "Requested" | string;
+  by?: string;
+  at: string;
+}
+
+/** What a pause or a resume came to. A resume has two outcomes: `scaleUp`
+ * while the preview's release still exists, and `rebuild` once retention has
+ * taken it — then `build` names the build of the pull request's head that
+ * brings the preview back when it deploys, and `paused` is still true. */
+export interface PauseAnswer {
+  environment: string;
+  project: string;
+  paused: boolean;
+  outcome?: "scaleUp" | "rebuild";
+  release?: string;
+  build?: string;
+  message: string;
+}
+
 export interface Promotion {
   name: string;
   project: string;
@@ -1606,6 +1628,15 @@ export interface Environment {
    * of those is a fault. */
   exposure: Exposure;
   preview?: Preview;
+  /** Set while a preview is paused: its workloads are stopped and its
+   * release is no longer kept on its account. A new commit on the pull
+   * request, or a resume, brings it back. */
+  paused?: PreviewPause;
+  /** The environment names a release that no longer exists — a paused
+   * preview's, taken by retention, or one whose resume raced the prune.
+   * Resuming rebuilds the pull request's head either way. Answered on the
+   * single environment read only. */
+  releaseMissing?: boolean;
   /** The commit this environment is currently running — the answer to "what
    *  is actually deployed here", which was a release name and no commit at
    *  all. Present on the single environment read only, since answering it
@@ -3106,6 +3137,11 @@ export interface Settings {
    * fork's commit to be compiled and never published; `none` refuses fork
    * pull requests across the whole installation. Always one of the three. */
   previewsForksMax: ForkPolicy;
+  /** `spec.previews.pauseAfter`: how long a preview may go without a new
+   * deploy before the platform pauses it, as a Go duration — `168h` by
+   * default, `0s` for never. Always sent, reported as the platform reads
+   * it. */
+  previewsPauseAfter: string;
   logRetentionDays?: number;
   gatewayAddress?: string;
   /** `spec.ingress.publicAddresses`: where the internet reaches the platform,
@@ -5477,6 +5513,13 @@ export const api = {
   // declares requirements.
   redeployEnvironment: (name: string) =>
     request<Redeploy>("POST", `/environments/${name}/redeploy`),
+  // Pausing a preview stops what it runs and stops it keeping its release
+  // (#656); resuming starts it again — or, when retention took the release
+  // while it was paused, builds the pull request's head and says so.
+  pauseEnvironment: (name: string) =>
+    request<PauseAnswer>("POST", `/environments/${name}/pause`),
+  resumeEnvironment: (name: string) =>
+    request<PauseAnswer>("POST", `/environments/${name}/resume`),
   // The requirements write is the environment's owners' (or an operator's):
   // the API enforces it in the handler, so `may()` alone cannot decide this
   // control — the screen also checks the owners list against the caller.
@@ -6168,6 +6211,7 @@ export const api = {
         | "releaseRetention"
         | "previewsMaxPerProject"
         | "previewsForksMax"
+        | "previewsPauseAfter"
         | "logRetentionDays"
       >
     > & {

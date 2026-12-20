@@ -222,6 +222,111 @@ a terminal.
 release does: it is the same one-field move, so an environment stuck waiting on
 a release that will never finish is unstuck by pointing it at a newer one.
 
+## Pausing a preview
+
+A preview runs for as long as its pull request is open, and a pull request can
+stay open for months after anybody last looked at it. So the platform **pauses
+a preview nothing has been deployed to for a week**: its web process and its
+workers go to zero, its scheduled runs are suspended, and — the part that
+matters to everything else — its `Release` stops being kept by release
+retention. A paused preview names a release and keeps nothing, so a quiet pull
+request no longer pins an old release, and the image behind it, forever.
+
+The clock is the later of the moment the preview's current release became
+current (`status.history[0].to`, or the preview's creation when it has never
+moved), the last time a pause came off it (`status.resumedAt`), and the
+creation of the newest Build of its pull request. A resumed preview therefore
+gets a whole period before it can be paused again, even on its old release. A
+visit does not reset it — the question is whether anybody is still *working* on the pull
+request, not whether a crawler found the URL. The period is the platform's
+`previewsPauseAfter` [setting](./settings.md#settings),
+`168h` unless an operator changed it; `0s` turns it off. Production and stages
+are never paused, by the platform or by anybody.
+
+A paused preview reads `phase: Paused` and carries the reason, who and when:
+
+```json
+{"name": "shop-pr-7", "type": "preview", "phase": "Paused",
+ "paused": {"reason": "Stale", "by": "previewpause", "at": "2026-12-20T12:00:00Z"},
+ "conditions": [{"type": "Paused", "status": "True", "reason": "Stale",
+   "message": "paused by the platform: nothing new was deployed to it for 7 days. Its workloads are stopped and its release is no longer kept on its account. A new commit on the pull request brings it back, and so does a developer of the project resuming it"}]}
+```
+
+`reason` is `Stale` for the platform's own pause and `Requested` for a
+person's, whose `by` is the caller. The condition is information, not a fault,
+and the pull request says the same thing: the preview comment says the preview
+is paused rather than advertising an address that answers nothing, and on
+GitHub its deployment status goes `inactive` with the sentence as its
+description. GitLab has no deployment status that means it, so nothing is
+written to the deployment there and the comment is the whole of it.
+
+**A new commit on the pull request brings it back** through exactly the path
+any push takes — the build's release is routed to the preview, which is what
+takes the pause off. **So does any other request to deploy to it**: a
+[redeploy](#redeploying-what-is-already-there) or a move to another release
+through `PATCH /environments/{name}` — a rollback included — takes the pause off
+and is recorded as a resume, so the `202` that says it is deploying is true.
+A preview with requirements — previews inherit the platform's preview policy
+environment's — takes a redeploy or a move as a Promotion instead, and the
+pause comes off when that Promotion applies, in the same write that moves the
+release; the redeploy's answer says so. Every one of them restarts the clock. The sweep only ever pauses, so raising or
+turning off `previewsPauseAfter` leaves previews that are already paused as
+they are.
+
+### Pausing and resuming by hand
+
+```sh
+curl -sS -X POST -H "authorization: Bearer $TOKEN" \
+  https://kitchen.apps.example.com/api/v1/environments/shop-pr-7/pause
+
+curl -sS -X POST -H "authorization: Bearer $TOKEN" \
+  https://kitchen.apps.example.com/api/v1/environments/shop-pr-7/resume
+```
+
+Both are `developer` on the preview's project and both answer `202`, since
+stopping or starting the workloads is the operator's:
+
+```json
+{"environment": "shop-pr-7", "project": "shop", "paused": false, "outcome": "scaleUp",
+ "release": "shop-rel-fedcba987654",
+ "message": "shop-pr-7 is resuming on shop-rel-fedcba987654: its release was still there, so this is a scale-up"}
+```
+
+A resume has two outcomes, and `outcome` says which:
+
+- **`scaleUp`** — the preview's release still exists, so the pause comes off and
+  the preview starts again on it.
+- **`rebuild`** — retention pruned the release while the preview was paused, so
+  there is nothing to start. The platform builds the pull request's head again
+  and names the build; the pause comes off when that build's release is routed
+  to the preview, the way a push's would, and `paused` is still `true` in the
+  answer. A build of the pull request already under way is that build, rather
+  than a second. When the platform no longer knows which commit the pull
+  request is on — every build of it pruned, nothing reported — the answer is a
+  `409` saying to push.
+
+**A preview whose release is gone is resumable whether or not it is paused.**
+The case is a resume that lands while retention is deleting the release the
+pause had stopped protecting: the prune re-reads the preview past the cache
+just before it deletes, which closes most of that window but not all of it, and
+the preview left behind is running and names nothing. `POST …/resume` answers
+it with the `rebuild` outcome all the same, and the single environment read
+says `"releaseMissing": true` so that a client knows to offer it — the
+dashboard shows Resume on such a preview rather than Pause.
+
+Refused, each with its reason in words: pausing anything but a preview (`400`
+— the same rule the `Environment` CRD enforces at admission), pausing a paused
+preview or resuming a running one whose release exists (`409`), and either on
+a preview that is being deleted (`409`).
+
+Both are recorded in the audit log, and both appear in the project's activity
+feed as `preview.paused` and `preview.resumed` — including the platform's own
+pause and the resume a push caused, whose feed actor is `operator` like every
+decision a reconciler makes on its own. The audit record names which: the
+sweep as `previewpause`, the build by name. A resume by redeploy or by a move
+is a `preview.resumed` entry beside the move's own. `kitchen pause` and
+`kitchen resume` are the same calls from a terminal.
+
 ## Is this release attested?
 
 `GET /releases/{name}` carries the unit's own compliance answer on

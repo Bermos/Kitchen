@@ -346,6 +346,7 @@ func (g gitReporting) reportEnvironment(
 		Internal:     project.Spec.Exposure.IsInternal(),
 		DashboardURL: g.environmentPage(ctx, env),
 		Failure:      previewFailureSentence(env, state),
+		Paused:       pausedMessage(env),
 	}
 	id, err := reporter.UpsertComment(ctx, repo, gitprovider.Comment{
 		PullRequest: env.Spec.Preview.PullRequest,
@@ -485,6 +486,12 @@ func deploymentDescription(env *kitchenv1alpha1.Environment, state gitprovider.D
 		}
 		return fmt.Sprintf("%s could not be deployed", env.Name)
 	case gitprovider.DeploymentInactive:
+		// The one inactive deployment that is still there (#656): a paused
+		// preview says why it stopped and how to bring it back, in the
+		// words its Paused condition carries.
+		if paused := pausedMessage(env); paused != "" {
+			return fmt.Sprintf("%s is %s", env.Name, paused)
+		}
 		return fmt.Sprintf("%s was removed", env.Name)
 	default:
 		return fmt.Sprintf("%s is deploying", env.Name)
@@ -557,6 +564,10 @@ func deploymentStateFor(phase kitchenv1alpha1.EnvironmentPhase) gitprovider.Depl
 		return gitprovider.DeploymentSuccess
 	case kitchenv1alpha1.EnvironmentDegraded:
 		return gitprovider.DeploymentFailure
+	// A paused preview is not deploying and has not failed: nothing runs
+	// behind its URL, which is what a provider means by inactive (#656).
+	case kitchenv1alpha1.EnvironmentPaused:
+		return gitprovider.DeploymentInactive
 	default:
 		return gitprovider.DeploymentInProgress
 	}
@@ -608,6 +619,11 @@ type previewComment struct {
 	// description is cut short by the provider and the dashboard is behind
 	// the platform's login.
 	Failure string
+	// Paused is why this preview is paused and how to bring it back, set
+	// exactly when the status row reads Paused (#656). The comment is where
+	// an outside reviewer meets a preview URL that stopped answering, so it
+	// is where the sentence has to be.
+	Paused string
 }
 
 // marker identifies the platform's own comment. It is per environment rather
@@ -637,7 +653,9 @@ func (c previewComment) body() string {
 	}
 
 	b.WriteString("| | |\n| --- | --- |\n")
-	if c.URL != "" {
+	// A paused preview's address answers nothing until it is resumed, so the
+	// comment stops advertising it, the way a removed one's does.
+	if c.URL != "" && c.Paused == "" {
 		fmt.Fprintf(&b, "| **Preview** | %s |\n", c.URL)
 	}
 	fmt.Fprintf(&b, "| **Status** | %s |\n", previewStatusWord(c.Phase))
@@ -660,6 +678,9 @@ func (c previewComment) body() string {
 	// screen differ in the one place they are meant to agree.
 	if c.Failure != "" {
 		fmt.Fprintf(&b, "\n**This deploy did not finish** — %s\n", fullStop(c.Failure))
+	}
+	if c.Paused != "" {
+		fmt.Fprintf(&b, "\n**This preview is paused** — %s\n", fullStop(c.Paused))
 	}
 
 	if c.Internal {
@@ -684,6 +705,8 @@ func previewStatusWord(phase kitchenv1alpha1.EnvironmentPhase) string {
 		return "Failed"
 	case kitchenv1alpha1.EnvironmentTerminating:
 		return "Removing"
+	case kitchenv1alpha1.EnvironmentPaused:
+		return "Paused"
 	default:
 		return "Building"
 	}

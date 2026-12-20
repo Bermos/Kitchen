@@ -128,6 +128,8 @@ export type Route =
   | "PATCH /api/v1/environments/{name}"
   | "DELETE /api/v1/environments/{name}"
   | "POST /api/v1/environments/{name}/redeploy"
+  | "POST /api/v1/environments/{name}/pause"
+  | "POST /api/v1/environments/{name}/resume"
   | "GET /api/v1/environments/{name}/logs"
   | "GET /api/v1/environments/{name}/workload"
   | "GET /api/v1/environments/{name}/processes"
@@ -313,6 +315,8 @@ export const POLICY: Readonly<Record<Route, Requirement>> = {
   "PATCH /api/v1/environments/{name}": { kind: "projectRole", role: "developer", doing: "redeploying" },
   "DELETE /api/v1/environments/{name}": { kind: "projectRole", role: "developer", doing: "deleting an environment" },
   "POST /api/v1/environments/{name}/redeploy": { kind: "projectRole", role: "developer", doing: "redeploying an environment" },
+  "POST /api/v1/environments/{name}/pause": { kind: "projectRole", role: "developer", doing: "pausing a preview" },
+  "POST /api/v1/environments/{name}/resume": { kind: "projectRole", role: "developer", doing: "resuming a preview" },
   "GET /api/v1/environments/{name}/logs": { kind: "projectRole", role: "viewer", doing: "reading an environment's logs" },
   "GET /api/v1/environments/{name}/workload": { kind: "projectRole", role: "viewer", doing: "reading an environment's workload" },
   "GET /api/v1/environments/{name}/processes": { kind: "projectRole", role: "viewer", doing: "reading an environment's processes" },

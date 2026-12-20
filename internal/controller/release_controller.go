@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -65,6 +66,11 @@ type ReleaseReconciler struct {
 	// log. Unlike Activity it is waited on: a transition it refuses is a
 	// transition this reconciler does not make. May be nil.
 	Audit *audit.Recorder
+	// APIReader reads past the cache. A Release only a paused preview names is
+	// re-checked through it just before it is deleted, because a resume that
+	// landed since the cached list would otherwise lose its Release to a prune
+	// decided on the pause (#656). Nil reads through Client.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=kitchen.bermos.dev,resources=releases,verbs=get;list;watch;create;update;patch;delete
@@ -162,9 +168,20 @@ func (r *ReleaseReconciler) prune(
 		return siblings[j].CreationTimestamp.Before(&siblings[i].CreationTimestamp)
 	})
 
+	// A paused preview names a Release and does not protect it (#656). Paused
+	// is what the platform does to a preview nobody is pushing to, and the
+	// point of it is that the preview stops pinning anything: a Release it
+	// names is a candidate like any Release nobody runs. Resuming one whose
+	// Release has gone rebuilds the pull request's head instead.
 	referenced := make(map[string]struct{}, len(environments))
+	pausedOn := map[string][]string{}
 	for i := range environments {
-		referenced[environments[i].Spec.ReleaseRef.Name] = struct{}{}
+		name := environments[i].Spec.ReleaseRef.Name
+		if environments[i].IsPaused() {
+			pausedOn[name] = append(pausedOn[name], environments[i].Name)
+			continue
+		}
+		referenced[name] = struct{}{}
 	}
 
 	log := logf.FromContext(ctx)
@@ -173,6 +190,20 @@ func (r *ReleaseReconciler) prune(
 		if _, live := referenced[stale.Name]; live {
 			continue
 		}
+		reason := fmt.Sprintf("pruned: %s keeps the newest %d releases and nothing is serving this one",
+			project, keep)
+		details := map[string]any{"image": stale.Spec.Image, "retention": keep}
+		if paused := pausedOn[stale.Name]; len(paused) > 0 {
+			if resumed := r.resumedSince(ctx, stale, paused); resumed != "" {
+				log.Info("kept a release a paused preview named: it was resumed since",
+					"release", stale.Name, "environment", resumed)
+				continue
+			}
+			sort.Strings(paused)
+			reason += fmt.Sprintf(" (paused preview %s names it, and a paused preview keeps nothing)",
+				strings.Join(paused, ", "))
+			details["pausedPreviews"] = paused
+		}
 		if err := r.Audit.Record(ctx, audit.Transition{
 			Object:     stale,
 			Kind:       audit.KindRelease,
@@ -180,9 +211,8 @@ func (r *ReleaseReconciler) prune(
 			Controller: actorReleaseController,
 			From:       stale.Spec.Image,
 			Project:    project,
-			Reason: fmt.Sprintf("pruned: %s keeps the newest %d releases and nothing is serving this one",
-				project, keep),
-			Details: map[string]any{"image": stale.Spec.Image, "retention": keep},
+			Reason:     reason,
+			Details:    details,
 		}); err != nil {
 			return err
 		}
@@ -271,4 +301,34 @@ func (r *ReleaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("release").
 		Complete(r)
+}
+
+// resumedSince re-reads, past the cache, the paused previews that were all that
+// named a Release about to be pruned, and answers the first that is now
+// running on it — resumed between the cached list and the delete. Empty means
+// the prune stands. A read that fails is answered as resumed: keeping a
+// Release one pass longer costs nothing, and deleting the one a preview has
+// just come back on costs a rebuild.
+func (r *ReleaseReconciler) resumedSince(
+	ctx context.Context,
+	release *kitchenv1alpha1.Release,
+	previews []string,
+) string {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	for _, name := range previews {
+		env := &kitchenv1alpha1.Environment{}
+		err := reader.Get(ctx, types.NamespacedName{Namespace: release.Namespace, Name: name}, env)
+		switch {
+		case apierrors.IsNotFound(err):
+			continue
+		case err != nil:
+			return name
+		case !env.IsPaused() && env.Spec.ReleaseRef.Name == release.Name:
+			return name
+		}
+	}
+	return ""
 }

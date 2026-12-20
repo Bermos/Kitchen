@@ -108,6 +108,8 @@ const caller = computed(() => callerFor(data.value?.project.role, data.value?.en
 const mayDeploy = computed(() => may("PATCH /api/v1/environments/{name}", caller.value));
 const mayDeleteEnvironment = computed(() => may("DELETE /api/v1/environments/{name}", caller.value));
 const mayRedeploy = computed(() => may("POST /api/v1/environments/{name}/redeploy", caller.value));
+const mayPause = computed(() => may("POST /api/v1/environments/{name}/pause", caller.value));
+const mayResume = computed(() => may("POST /api/v1/environments/{name}/resume", caller.value));
 const moving = computed(() => environment.value?.phase === "Deploying" || environment.value?.phase === "Pending");
 // Declared, and never deployed into (#491). Everything on this screen that
 // asks about a running release has nothing to ask about, and the honest
@@ -260,6 +262,72 @@ async function redeployEnvironment() {
   }
 }
 
+// Pausing a preview (#656) stops what it runs and stops it keeping its
+// release; the platform does the same by itself to a preview nothing has been
+// deployed to for a while. Resuming is the way back that does not need a
+// commit — and when retention took the release meanwhile, it is a build of
+// the pull request's head, which the toast says rather than leaving the
+// reader to wonder why nothing started.
+const paused = computed(() => environment.value?.paused);
+// A preview whose release is gone is brought back the same way whether or not
+// it is paused: a resume that raced the prune leaves one running and naming
+// nothing, and Pause would be the wrong thing to offer it.
+const resumable = computed(
+  () => !!paused.value || (environment.value?.type === "preview" && !!environment.value?.releaseMissing),
+);
+// The condition's sentence starts mid-clause ("paused by the platform: …"),
+// because the pull request's deployment status prefixes it with the preview's
+// name; on its own under a title it starts a sentence.
+const pausedSentence = computed(() => {
+  const message = environment.value?.conditions?.find((condition) => condition.type === "Paused")?.message ?? "";
+  return message.charAt(0).toUpperCase() + message.slice(1);
+});
+const confirmingPause = ref(false);
+const pausing = ref(false);
+async function pauseEnvironment() {
+  const env = environment.value;
+  if (!env) return;
+  pausing.value = true;
+  try {
+    const accepted = await api.pauseEnvironment(env.name);
+    toast.add({ title: `${env.name} is pausing`, description: accepted.message, icon: "i-lucide-pause" });
+    confirmingPause.value = false;
+    await refresh();
+  } catch (err) {
+    toast.add({
+      title: "Pausing failed",
+      description: err instanceof Error ? err.message : String(err),
+      color: "error",
+    });
+  } finally {
+    pausing.value = false;
+  }
+}
+const resuming = ref(false);
+async function resumeEnvironment() {
+  const env = environment.value;
+  if (!env) return;
+  resuming.value = true;
+  try {
+    const accepted = await api.resumeEnvironment(env.name);
+    toast.add({
+      title: accepted.outcome === "rebuild" ? `Rebuilding ${env.name}` : `${env.name} is resuming`,
+      description: accepted.message,
+      color: "success",
+      icon: "i-lucide-play",
+    });
+    await refresh();
+  } catch (err) {
+    toast.add({
+      title: "Resuming failed",
+      description: err instanceof Error ? err.message : String(err),
+      color: "error",
+    });
+  } finally {
+    resuming.value = false;
+  }
+}
+
 const logFetcher = (query: LogQuery) => api.environmentLogs(name.value, query);
 const logStreamer = (query: LogQuery, onLine: (line: LogLine) => void, signal: AbortSignal) =>
   api.streamEnvironmentLogs(name.value, query, onLine, signal);
@@ -303,6 +371,22 @@ function historyBy(entry: { reason: string; by?: string }): string {
         icon="i-lucide-hourglass"
         title="Nothing deployed here yet"
         description="This environment was declared before anything was deployed into it. What it demands is already in force: the first release to arrive is judged against it, and a build that lands here is what fills in everything below."
+      />
+      <!-- A paused preview (#656). Information, not a fault: somebody — or
+           the platform, after a quiet spell — stopped it on purpose, and the
+           sentence underneath says which and what brings it back. It is at
+           the top for the same reason as the one above: it explains every
+           empty panel below it at once. -->
+      <UAlert
+        v-if="paused"
+        color="info"
+        variant="subtle"
+        icon="i-lucide-pause"
+        title="This preview is paused"
+        :description="
+          pausedSentence ||
+          'Its workloads are stopped and its release is no longer kept on its account. A new commit on the pull request brings it back, and so does resuming it.'
+        "
       />
       <!-- The newest promotion into this environment stands blocked: the
            release somebody expects here is not here, and these rules are
@@ -402,6 +486,27 @@ function historyBy(entry: { reason: string; by?: string }): string {
             {{ environment.type === "preview" ? "Delete preview" : "Delete environment" }}
           </UButton>
           <UButton
+            v-if="mayResume && resumable"
+            color="neutral"
+            variant="subtle"
+            size="sm"
+            icon="i-lucide-play"
+            :loading="resuming"
+            @click="resumeEnvironment"
+          >
+            Resume
+          </UButton>
+          <UButton
+            v-else-if="mayPause && environment.type === 'preview'"
+            color="neutral"
+            variant="subtle"
+            size="sm"
+            icon="i-lucide-pause"
+            @click="confirmingPause = true"
+          >
+            Pause
+          </UButton>
+          <UButton
             v-if="mayRedeploy && environment.release"
             color="neutral"
             variant="subtle"
@@ -459,6 +564,25 @@ function historyBy(entry: { reason: string; by?: string }): string {
             <UButton color="neutral" variant="subtle" @click="confirmingRedeploy = false">Cancel</UButton>
             <UButton :loading="redeploying" icon="i-lucide-refresh-cw" @click="redeployEnvironment">
               Redeploy {{ environment.name }}
+            </UButton>
+          </div>
+        </template>
+      </UModal>
+
+      <!-- Pause confirmation. It says what stops, what is given up, and what
+           brings it back, because the second is not obvious: a paused
+           preview's release can be pruned like any old one. -->
+      <UModal
+        :open="confirmingPause"
+        :title="`Pause ${environment.name}?`"
+        description="Everything the preview runs is stopped and its address stops answering. Its release is no longer kept on its account, so it may be pruned like any old release — resuming then builds the pull request's head again. A new commit on the pull request brings it back by itself."
+        @update:open="(open: boolean) => { confirmingPause = open; }"
+      >
+        <template #footer>
+          <div class="flex justify-end gap-2 w-full">
+            <UButton color="neutral" variant="subtle" @click="confirmingPause = false">Cancel</UButton>
+            <UButton :loading="pausing" icon="i-lucide-pause" @click="pauseEnvironment">
+              Pause {{ environment.name }}
             </UButton>
           </div>
         </template>

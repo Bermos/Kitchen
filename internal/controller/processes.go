@@ -572,6 +572,11 @@ func (r *EnvironmentReconciler) applyCronJob(
 		// twice a year in some installations and not in others.
 		cron.Spec.TimeZone = ptr.To("Etc/UTC")
 		cron.Spec.ConcurrencyPolicy = batchv1.ConcurrencyPolicy(process.EffectiveConcurrency())
+		// Running, explicitly: a paused preview suspends its schedules
+		// (#656), and this is the write that resumes them. False rather than
+		// nil, because the API server defaults the field to false and a nil
+		// written here would differ from it on every reconcile.
+		cron.Spec.Suspend = ptr.To(false)
 		cron.Spec.SuccessfulJobsHistoryLimit = ptr.To(successfulRunHistory)
 		cron.Spec.FailedJobsHistoryLimit = ptr.To(failedRunHistory)
 		// The Job carries the labels too, so that a run can be found by the
