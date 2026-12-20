@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -175,8 +177,50 @@ type ReleaseReference struct {
 	Name string `json:"name,omitempty"`
 }
 
+// PauseReason says why a preview is paused: the platform found it stale, or
+// somebody asked.
+// +kubebuilder:validation:Enum=Stale;Requested
+type PauseReason string
+
+const (
+	// PauseStale is a preview the platform paused because nothing was
+	// deployed to it for `spec.previews.pauseAfter` on the Kitchen object
+	// (#656).
+	PauseStale PauseReason = "Stale"
+	// PauseRequested is a preview somebody paused through the API.
+	PauseRequested PauseReason = "Requested"
+)
+
+// EnvironmentPause is a preview taken off the air without being torn down
+// (#656): its workloads at zero, its scheduled jobs suspended, its dedicated
+// backing services parked — and, the half that matters to everybody else on
+// the platform, its Release no longer protected from release retention.
+//
+// It is a declaration on the spec rather than an observation on the status
+// because two different writers make it, the platform's sweep and a person,
+// and both say the same thing: stop running this. The environment reconciler
+// is what carries it out, and the build that next routes a release to the
+// preview is what takes it away.
+type EnvironmentPause struct {
+	// Reason is why: `Stale` when the platform's sweep found nothing deployed
+	// for the configured period, `Requested` when somebody asked.
+	Reason PauseReason `json:"reason"`
+
+	// By names who paused it: the API caller, or the sweep.
+	// +optional
+	By string `json:"by,omitempty"`
+
+	// At is when it was paused.
+	At metav1.Time `json:"at"`
+}
+
 // EnvironmentSpec defines a running instance of a Release with a URL.
 // Rollback is changing ReleaseRef to an older Release.
+//
+// Only a preview can be paused: production and the stages of a pipeline are
+// what a project is for, and taking one off the air is a rollback or a
+// deletion, never a quiet pause.
+// +kubebuilder:validation:XValidation:rule="!has(self.paused) || (has(self.type) && self.type == 'preview')",message="only a preview environment can be paused"
 type EnvironmentSpec struct {
 	ProjectRef LocalObjectReference `json:"projectRef"`
 
@@ -206,6 +250,19 @@ type EnvironmentSpec struct {
 	// Required when Type is preview.
 	// +optional
 	Preview *PreviewInfo `json:"preview,omitempty"`
+
+	// Paused takes a preview off the air without tearing it down (#656):
+	// every workload at zero, scheduled jobs suspended, dedicated backing
+	// services parked, and its Release no longer kept by release retention
+	// on its account. The objects stay, so resuming while the Release still
+	// exists is a scale-up rather than a rebuild.
+	//
+	// The platform sets it on a preview nothing has been deployed to for
+	// `spec.previews.pauseAfter` on the Kitchen object; a person sets it
+	// through the API. A new commit routed to the preview clears it, and so
+	// does resuming through the API. Absent is an ordinary running preview.
+	// +optional
+	Paused *EnvironmentPause `json:"paused,omitempty"`
 
 	// Owners name who may change this environment's Requirements. Entries
 	// use the AccessSubject vocabulary: the issuer's `sub`, or an email
@@ -289,7 +346,7 @@ type EnvironmentSpec struct {
 }
 
 // EnvironmentPhase is the coarse lifecycle summary of an Environment.
-// +kubebuilder:validation:Enum=Pending;Deploying;Live;Degraded;Terminating
+// +kubebuilder:validation:Enum=Pending;Deploying;Live;Degraded;Terminating;Paused
 type EnvironmentPhase string
 
 const (
@@ -298,6 +355,10 @@ const (
 	EnvironmentLive        EnvironmentPhase = "Live"
 	EnvironmentDegraded    EnvironmentPhase = "Degraded"
 	EnvironmentTerminating EnvironmentPhase = "Terminating"
+	// EnvironmentPaused is a preview carrying spec.paused that the reconciler
+	// has taken off the air (#656). It is neither healthy nor failing: it is
+	// what somebody, or the platform's staleness sweep, asked for.
+	EnvironmentPaused EnvironmentPhase = "Paused"
 )
 
 // ReleaseMoveReason is how an Environment moved off a Release.
@@ -552,6 +613,19 @@ type EnvironmentStatus struct {
 	// +optional
 	Idle bool `json:"idle,omitempty"`
 
+	// ResumedAt is when a pause last came off this preview (#656), whoever
+	// took it off: a resume, a push, a redeploy or a move through the API, or
+	// a promotion applying.
+	//
+	// It is one of the instants the staleness clock runs from, beside the last
+	// deploy and the newest build of the pull request. Without it a preview
+	// resumed on its old release would still read as a week stale, and the
+	// next sweep would pause it again within minutes. Every writer that
+	// clears spec.paused sets it first, so the sweep never sees a preview
+	// whose pause is off and whose clock has not restarted.
+	// +optional
+	ResumedAt *metav1.Time `json:"resumedAt,omitempty"`
+
 	// Refusal is the workload of this environment whose container the kubelet
 	// will not create, and what it said about it (#391, #393).
 	//
@@ -619,6 +693,47 @@ func (e *Environment) FindProcessStatus(name string) *ProcessStatus {
 		}
 	}
 	return nil
+}
+
+// IsPaused reports whether this environment is a preview somebody, or the
+// platform, has paused (#656). The type is asked as well as the field: the CRD
+// refuses a pause on anything but a preview, and a reader must not be the one
+// place that honours one written before that rule existed.
+func (e *Environment) IsPaused() bool {
+	return e != nil && e.Spec.Paused != nil && e.Spec.Type == EnvironmentPreview
+}
+
+// Parked reports whether this environment's own backing services may go down
+// with it: it is idling at zero under the autoscaler, or it is paused. The
+// claim reconciler parks a preview's dedicated resources on this (#294) — a
+// paused preview is parked for longer and for a different reason, and what it
+// does to the database behind it is the same.
+func (e *Environment) Parked() bool {
+	return e != nil && (e.Status.Idle || e.IsPaused())
+}
+
+// CurrentSince is when the Release this environment runs became current: where
+// the newest history entry's stint ended, or the environment's creation when
+// it has never moved. It is the clock a preview's staleness runs from (#656),
+// together with the newest build of its pull request.
+func (e *Environment) CurrentSince() time.Time {
+	if len(e.Status.History) > 0 {
+		return e.Status.History[0].To.Time
+	}
+	return e.CreationTimestamp.Time
+}
+
+// QuietSince is when this preview last showed a sign of somebody working on
+// it that the environment itself records: the later of CurrentSince and the
+// last time a pause came off it. The newest build of its pull request is the
+// third instant, and it is the sweep's to add, since it lives on another
+// object.
+func (e *Environment) QuietSince() time.Time {
+	since := e.CurrentSince()
+	if e.Status.ResumedAt != nil && e.Status.ResumedAt.After(since) {
+		since = e.Status.ResumedAt.Time
+	}
+	return since
 }
 
 // RecordReleaseMove prepends a history entry for the Release the Environment

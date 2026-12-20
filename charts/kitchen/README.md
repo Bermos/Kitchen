@@ -2271,6 +2271,40 @@ keeps, once and on purpose:
 `registry.retention.enabled=false` on the upgrade postpones all of it: the
 pass removes nothing and zot's collector is off, until it is turned back on.
 
+### Upgrading to previews that pause themselves
+
+This release pauses a preview nothing has been deployed to for
+`kitchen.previews.pauseAfter` — a week by default — and a paused preview no
+longer keeps its Release from release retention
+([Pausing a preview](../../docs/api/environments.md#pausing-a-preview)). The
+setting is on by default, and that is a change in what an existing
+installation does:
+
+**Within ten minutes of the upgrade, every preview with no deploy for a week
+is paused at once.** The operator's first sweep finds every quiet preview the
+installation already has, not only the ones that go quiet from now on. Each
+one's workloads go to zero and its CronJobs are suspended; its pull request
+gets a comment saying so (and, on GitHub, an `inactive` deployment). Its
+Release is then pruned on the project's next retention pass if it is past the
+count — together with whatever the platform reclaims for a pruned Release —
+and resuming that preview later means rebuilding its pull request's head.
+Production and stages are never paused.
+
+To postpone it, set the period to `0s` for the upgrade and choose a period
+later:
+
+```sh
+helm upgrade kitchen oci://ghcr.io/bermos/charts/kitchen --namespace kitchen-system \
+  --reuse-values --set kitchen.previews.pauseAfter=0s
+```
+
+`0s` turns auto-pause off entirely; any period you set afterwards — on the
+platform settings page or as this value — starts from each preview's last
+deploy, so raising it first (`720h`, say) and lowering it over time spreads the
+first sweep out. A preview that was paused comes back on its pull request's
+next commit, or when a developer of the project resumes it from its page or
+with `kitchen resume`.
+
 ### Upgrading from 0.1.0
 
 Releases at 0.1.0 cannot be upgraded in place. Their ClickHouse and Postgres
@@ -2434,6 +2468,7 @@ kubectl delete namespace kitchen-system
 | `kitchen.builds.cache.mode` | `max` | How much of a BuildKit build is cached: `max` keeps intermediate layers, so a source change still reuses the dependency install above it, at the cost of registry storage; `min` keeps only the layers of the image that came out. Buildpacks builds ignore it. |
 | `kitchen.builds.cache.scope` | `project` | What two builds share to reuse each other's layers: `project` is one tag per project, overwritten in place and so bounded; `branch` is one per branch, a better hit rate on a long-lived branch and a tag nothing removes. |
 | `kitchen.previews.maxPerProject` | `5` | Preview environments one project may have live at once. A pull request that would exceed it gets no preview and is told so with a commit status and a comment naming this setting, rather than a preview that starts and lets the node sort it out — a project with claims materializes a backing service per claim per preview. Production environments and anything promoted are never counted, a project may set its own ceiling (`spec.previews.max`), and `0` is no ceiling at all. |
+| `kitchen.previews.pauseAfter` | `168h` | How long a preview may go without a new deploy before the platform pauses it: its workloads go to zero, its schedules are suspended, and its release stops being kept by release retention. The clock is the latest of the last deploy, the last resume and the newest build of the pull request — a visit does not reset it. A new commit on the pull request brings it back, and so does resuming it. Production and stages are never paused. A Go duration; `0s` turns auto-pause off, and anything else below `1h` is read as `1h`. |
 | `kitchen.appNamespaces.podSecurity` | `privileged` | Pod Security level the operator labels each project's namespace with. `privileged` is what the rootless BuildKit builder needs — anything stricter refuses its pods at admission and Dockerfile builds never start. See [Application namespaces have a level of their own](#application-namespaces-have-a-level-of-their-own). |
 | `kitchen.compliance.audit.enabled` | `true` | Record every state transition into an append-only, hash-chained log in the telemetry store. Off leaves the platform with no evidence of what it did. |
 | `kitchen.compliance.audit.retentionDays` | `365` | Audit retention, deliberately separate from telemetry retention: evidence must outlive logs. Minimum 90. |

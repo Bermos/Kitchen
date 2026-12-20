@@ -62,6 +62,13 @@ const (
 	// the fork case doubly so, since nothing else in the platform records a
 	// delivery it decided not to act on. The message says which it was.
 	EventPreviewRefused = "preview.refused"
+	// A preview taken off the air without being torn down, and brought back
+	// (#656): by the staleness sweep, by somebody through the API, or — for
+	// a resume — by a new commit routed to it. Both are in the feed because a
+	// preview whose URL stopped answering with nobody having deployed
+	// anything is otherwise unaccountable, and the message says who and why.
+	EventPreviewPaused  = "preview.paused"
+	EventPreviewResumed = "preview.resumed"
 	EventClaimBound     = "claim.bound"
 	EventClaimFailed    = "claim.failed"
 	EventClaimCreated   = "claim.created"

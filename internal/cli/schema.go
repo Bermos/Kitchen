@@ -440,7 +440,11 @@ var publishedShapes = map[string]struct {
 		"decided about it. Phase is Pending, Evaluating, Allowed, AllowedWithException, " +
 		"Blocked, Applied or Failed; a Blocked one names the unmet rules by id", promotion{}},
 	"promotionList": {"A list of promotions, newest first", list[promotion]{}},
-	"environment":   {"One environment. Phase is Pending, Deploying, Live, Degraded or Terminating", environment{}},
+	"environment": {"One environment. Phase is Pending, Deploying, Live, Degraded, Terminating or " +
+		"Paused; a paused preview carries `paused` saying why, by whom and when", environment{}},
+	"paused": {"A preview paused or resumed. On a resume `outcome` is scaleUp when its release was " +
+		"still there, or rebuild when it had been pruned and `build` is the build of the pull " +
+		"request's head that brings it back", paused{}},
 	"redeployed": {"A release cut from the commit an environment was already running, carrying the " +
 		"project's settings as they stand, and where it is going. `promotion` is set instead of a " +
 		"move when the environment declares requirements", redeployed{}},

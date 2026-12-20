@@ -107,6 +107,14 @@ var conditionSeverities = map[conditionStatement]conditionSeverity{
 	// is already in force, and the first build to arrive is judged against
 	// it.
 	{controller.ConditionReady, controller.ReasonAwaitingDeployment}: severityInfo,
+	// A paused preview (#656) is what somebody, or the platform's staleness
+	// sweep, asked for. Its three statements are information: the pause
+	// itself, and the Ready and WorkloadAvailable conditions that say nothing
+	// is running behind the URL — on purpose, rather than failing to start.
+	{controller.ConditionPaused, controller.ReasonPausedStale}:       severityInfo,
+	{controller.ConditionPaused, controller.ReasonPausedRequested}:   severityInfo,
+	{controller.ConditionReady, controller.ReasonPaused}:             severityInfo,
+	{controller.ConditionWorkloadAvailable, controller.ReasonPaused}: severityInfo,
 	// A store left unencrypted is a choice this platform reports. The
 	// component survey already reads it that way (internalTLSComponent).
 	{controller.ConditionInternalCAReady, controller.ReasonStoreInTheClear}: severityInfo,

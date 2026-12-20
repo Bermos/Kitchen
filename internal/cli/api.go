@@ -1039,7 +1039,7 @@ type releaseHistory struct {
 }
 
 // environment is `GET /environments/{name}`. Phase is one of Pending,
-// Deploying, Live, Degraded or Terminating.
+// Deploying, Live, Degraded, Terminating or Paused.
 type environment struct {
 	Name            string `json:"name"`
 	Project         string `json:"project"`
@@ -1059,6 +1059,16 @@ type environment struct {
 	History    []releaseHistory `json:"history,omitempty"`
 	CreatedAt  time.Time        `json:"createdAt"`
 	Conditions []condition      `json:"conditions,omitempty"`
+	// Paused is a preview taken off the air without being torn down (#656):
+	// why (`Stale`, the platform's sweep, or `Requested`), by whom and when.
+	Paused *pause `json:"paused,omitempty"`
+}
+
+// pause is a paused preview's pause.
+type pause struct {
+	Reason string    `json:"reason"`
+	By     string    `json:"by,omitempty"`
+	At     time.Time `json:"at"`
 }
 
 // The two conditions a followed deploy reads an environment's phase through,
@@ -2058,6 +2068,40 @@ func (c *client) redeployEnvironment(ctx context.Context, name string) (*redeplo
 	answer := &redeployed{}
 	return answer, c.do(ctx, "redeploying "+name,
 		http.MethodPost, "/environments/"+name+"/redeploy", nil, nil, answer)
+}
+
+// paused is what a pause or a resume came to (#656). `outcome` is set on a
+// resume: `scaleUp` when the preview's release was still there, `rebuild` when
+// retention had taken it and `build` is the build of the pull request's head
+// that will bring the preview back.
+type paused struct {
+	Environment string `json:"environment"`
+	Project     string `json:"project"`
+	Paused      bool   `json:"paused"`
+	Outcome     string `json:"outcome,omitempty"`
+	Release     string `json:"release,omitempty"`
+	Build       string `json:"build,omitempty"`
+	Message     string `json:"message"`
+}
+
+// Resume outcomes, as the platform names them.
+const (
+	resumeScaleUp = "scaleUp"
+	resumeRebuild = "rebuild"
+)
+
+// pauseEnvironment asks the platform to take a preview off the air.
+func (c *client) pauseEnvironment(ctx context.Context, name string) (*paused, error) {
+	answer := &paused{}
+	return answer, c.do(ctx, "pausing "+name,
+		http.MethodPost, "/environments/"+name+"/pause", nil, nil, answer)
+}
+
+// resumeEnvironment asks the platform to bring a paused preview back.
+func (c *client) resumeEnvironment(ctx context.Context, name string) (*paused, error) {
+	answer := &paused{}
+	return answer, c.do(ctx, "resuming "+name,
+		http.MethodPost, "/environments/"+name+"/resume", nil, nil, answer)
 }
 
 // promote asks for a release to land on an environment: the platform creates

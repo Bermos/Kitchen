@@ -137,6 +137,11 @@ type platform struct {
 	// declares what the running release froze.
 	redeployed *redeployed
 
+	// paused is the 202 POST /environments/{name}/pause and /resume answer
+	// with (#656). Nil refuses with a 409, the way the API refuses a preview
+	// that is already in the state asked for.
+	paused *paused
+
 	// refuse answers every API call with this status and message when set.
 	refuseStatus  int
 	refuseMessage string
@@ -650,6 +655,9 @@ func (p *platform) answerEnvironmentRoute(w http.ResponseWriter, req *http.Reque
 	switch {
 	case strings.HasSuffix(rest, "/redeploy") && req.Method == http.MethodPost:
 		p.redeployEnvironment(w)
+	case (strings.HasSuffix(rest, "/pause") || strings.HasSuffix(rest, "/resume")) &&
+		req.Method == http.MethodPost:
+		p.pauseOrResume(w)
 	case req.Method == http.MethodPatch:
 		p.moveEnvironment(w, body)
 	default:
@@ -695,6 +703,16 @@ func (p *platform) redeployEnvironment(w http.ResponseWriter) {
 		return
 	}
 	writeAnswer(w, http.StatusAccepted, p.redeployed)
+}
+
+// pauseOrResume answers a pause or a resume with what the test set, or the
+// 409 the API gives a preview already in the state asked for.
+func (p *platform) pauseOrResume(w http.ResponseWriter) {
+	if p.paused == nil {
+		writeAnswer(w, http.StatusConflict, errorBody{Error: "the preview is already in that state"})
+		return
+	}
+	writeAnswer(w, http.StatusAccepted, p.paused)
 }
 
 func (p *platform) createPromotion(w http.ResponseWriter, body []byte) {

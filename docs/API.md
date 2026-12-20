@@ -299,6 +299,8 @@ name against `internal/api/policy.go`, so a route that moves fails them too.
 | PATCH | `/environments/{name}` | Move it to another release — promotion and rollback. An environment with requirements answers `202` with the Promotion the move became | `developer` |
 | DELETE | `/environments/{name}` | Tear down a stuck preview, or a declared environment nothing has ever deployed into. An environment running a release is torn down with its project, never on its own | `developer`; the handler asks the environment's owners or an operator where it declares a bar |
 | POST | `/environments/{name}/redeploy` | Deploy the commit it is already on again, with the project's settings as they stand now. Answers `202` with the Release it made — or with the Promotion it became, where the environment declares requirements | `developer` |
+| POST | `/environments/{name}/pause` | Pause a preview: its workloads stop and its release is no longer kept by retention. `400` for anything but a preview, `409` if it is already paused. Answers `202` | `developer` |
+| POST | `/environments/{name}/resume` | Bring a paused preview back — or a preview whose release is gone, paused or not. Answers `202` with `outcome: scaleUp`, or `outcome: rebuild` and the build of the pull request's head when its release was pruned while it was paused | `developer` |
 | GET | `/environments/{name}/logs` | That environment's runtime logs | `viewer` |
 | GET | `/environments/{name}/workload` | What it is running: replicas, restarts, uptime, resources, pods | `viewer` |
 | GET | `/environments/{name}/processes` | Its workers, services, scheduled jobs and deploy tasks, and how each is getting on | `viewer` |

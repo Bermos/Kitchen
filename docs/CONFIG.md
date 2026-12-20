@@ -675,13 +675,18 @@ the project's standing in the platform.
   residency, RTO and RPO, access grants, promotion stages, `requirePullRequest`,
   **whether the project is on the internet at all** (`exposure`), whether
   previews exist, whether they are protected and **how many of them may
-  be live at once**: all of it is the project's owners' and the operator's. A
-  repository arguing about them is the argument this rule exists to refuse —
-  and the preview ceiling most of all, since a file that could raise it would
-  be a pull request voting on how much of the cluster its own preview may take.
-  It is `previews.max` on the project and `previews.maxPerProject` on the
-  platform; [docs/api/projects.md](api/projects.md) and
-  [docs/api/settings.md](api/settings.md) carry both. `exposure` is refused for
+  be live at once** and **how long a quiet one keeps running**: all of it is
+  the project's owners' and the operator's. A repository arguing about them is
+  the argument this rule exists to refuse — and the preview ceiling most of
+  all, since a file that could raise it would be a pull request voting on how
+  much of the cluster its own preview may take. It is `previews.max` on the
+  project and `previews.maxPerProject` on the platform;
+  [docs/api/projects.md](api/projects.md) and
+  [docs/api/settings.md](api/settings.md) carry both. The pause period is the
+  platform's alone — `previews.pauseAfter`, a week by default — and a file
+  that could lengthen it would let a pull request keep its own release from
+  ever being pruned; see
+  [Pausing a preview](api/environments.md#pausing-a-preview). `exposure` is refused for
   the same reason one rung up: a file that could publish the project would let
   a pull request put an internal service on the internet, and one that could
   unpublish it would let a pull request take an application off it. See

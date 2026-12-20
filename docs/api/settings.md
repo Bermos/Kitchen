@@ -16,7 +16,7 @@ operators are**:
 ```json
 {"baseDomain": "apps.example.com", "buildConcurrency": 2, "buildCPU": "2", "buildMemory": "4Gi",
  "buildTimeoutMinutes": 60, "previewsMaxPerProject": 5, "previewsForksMax": "full",
- "logRetentionDays": 30,
+ "previewsPauseAfter": "168h", "logRetentionDays": 30,
  "operators": [{"subject": "user_01H8X…", "email": "anna@example.com"}]}
 ```
 
@@ -175,6 +175,22 @@ says, so an operator lowering this does not make every other setting on that
 project unsaveable. Lowering it after the fact clamps at read time: a project
 already set above it gets what the platform allows, and its own field is left
 as written, so raising the ceiling again restores what the project asked for.
+
+**`previewsPauseAfter` is how long a quiet preview keeps running.** It is
+`spec.previews.pauseAfter`, a Go duration, and a preview nothing has been
+deployed to for that long is [paused](./environments.md#pausing-a-preview): its
+workloads stop and its release stops being kept by release retention, so a pull
+request nobody is working on no longer pins an old release. `168h` — a week —
+is the default, and a singleton written before the field existed reads as that
+too rather than as off; `0s` turns auto-pause off. Anything else below `1h` is a
+`400`, as are a negative duration and anything that is not one, because a
+preview paused within minutes of its deploy would be paused between a push and
+anybody opening it. Production and stages are never paused, whatever this
+says.
+
+The sweep only ever pauses. Raising the period, or turning it off, leaves the
+previews already paused as they are; a push to the pull request or a resume is
+what brings one back.
 
 Everything else on the singleton — the base domain, the issuer, the ingress —
 shapes URLs and credentials the platform has already handed out, so changing

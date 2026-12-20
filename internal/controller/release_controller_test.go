@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -237,6 +238,44 @@ var _ = Describe("Release Controller", func() {
 			Expect(exists(3)).To(BeFalse())
 			Expect(exists(2)).To(BeFalse())
 			Expect(exists(1)).To(BeTrue())
+		})
+
+		// #656: a paused preview names a release and keeps nothing. The same
+		// old release is pruned when only a paused preview runs it and kept
+		// when the preview is running, which is the whole of the rule.
+		It("prunes a paused preview's release past the count, and keeps a running preview's", func() {
+			for n := 1; n <= 5; n++ {
+				makeRelease(n)
+			}
+			makeEnvironment(previewName, name(1), kitchenv1alpha1.EnvironmentPreview)
+			setRetention(2)
+
+			reconcileRelease(5)
+			Expect(exists(1)).To(BeTrue(), "a running preview's release is kept however old")
+			Expect(exists(2)).To(BeFalse())
+
+			env := &kitchenv1alpha1.Environment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: previewName, Namespace: PlatformNamespace},
+				env)).To(Succeed())
+			env.Spec.Paused = PauseSpec(kitchenv1alpha1.PauseStale, actorPreviewPauseSweep, time.Now())
+			Expect(k8sClient.Update(ctx, env)).To(Succeed())
+
+			reconcileRelease(5)
+			Expect(exists(1)).To(BeFalse(), "a paused preview's release is a candidate like any other")
+			Expect(exists(5)).To(BeTrue())
+			Expect(exists(4)).To(BeTrue())
+		})
+
+		It("refuses a pause on anything but a preview at admission", func() {
+			makeRelease(1)
+			makeEnvironment(envName, name(1), kitchenv1alpha1.EnvironmentProduction)
+			env := &kitchenv1alpha1.Environment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: envName, Namespace: PlatformNamespace},
+				env)).To(Succeed())
+			env.Spec.Paused = PauseSpec(kitchenv1alpha1.PauseRequested, "someone", time.Now())
+			err := k8sClient.Update(ctx, env)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("only a preview environment can be paused"))
 		})
 
 		It("keeps everything when the count is zero", func() {

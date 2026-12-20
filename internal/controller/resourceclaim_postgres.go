@@ -733,7 +733,10 @@ func (r *ResourceClaimReconciler) ensureBranch(
 // reconciler observes from the Deployment the autoscaler moves — so the
 // database goes down on the same event the web process does, and comes back
 // on the same one. There is no second timer and no second policy: an
-// installation that does not idle environments idles nothing here either.
+// installation that does not idle environments idles nothing here either. A
+// paused preview (#656) counts as parked too, read off its `spec.paused`
+// through Parked, so a preview nobody is pushing to takes its database down
+// with it and brings it back when it is resumed.
 //
 // A provider with nothing to park answers a nil idler and the branch is
 // recorded as awake, whatever the environment is doing. That is the honest
@@ -755,17 +758,21 @@ func parkBranch(
 		branch.Idle = false
 		return nil
 	}
-	if env.Status.Idle == branch.Idle {
+	// Parked is idling under the autoscaler, or paused (#656): a paused
+	// preview is parked for longer and for a different reason, and what it
+	// does to the resource behind it is the same.
+	parked := env.Parked()
+	if parked == branch.Idle {
 		return nil
 	}
-	if env.Status.Idle {
+	if parked {
 		if err := idler.idleBranch(ctx, branch.ID); err != nil {
 			return fmt.Errorf("parking the resource behind preview %s: %w", env.Name, err)
 		}
 	} else if err := idler.wakeBranch(ctx, branch.ID); err != nil {
 		return fmt.Errorf("waking the resource behind preview %s: %w", env.Name, err)
 	}
-	branch.Idle = env.Status.Idle
+	branch.Idle = parked
 	return nil
 }
 

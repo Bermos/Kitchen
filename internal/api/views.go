@@ -1420,6 +1420,16 @@ type environmentView struct {
 	// It is on the single environment read alone, because answering it means
 	// reading the release and then the build behind it.
 	Git *revisionView `json:"git,omitempty"`
+	// Paused is a preview taken off the air without being torn down (#656):
+	// why, by whom and when. Absent on a running preview and on every
+	// environment that is not a preview.
+	Paused *pauseView `json:"paused,omitempty"`
+	// ReleaseMissing is an environment naming a Release that no longer
+	// exists. Retention may take a paused preview's Release (#656), and a
+	// resume that raced the prune leaves a running preview naming nothing;
+	// either way the rebuilding resume is the way back, and this is what tells
+	// a client to offer it. Answered on the single environment read only.
+	ReleaseMissing bool `json:"releaseMissing,omitempty"`
 }
 
 // servedConsumerNames is who may bind to an offering this environment
@@ -1469,6 +1479,7 @@ func newEnvironmentView(
 		RPO:             string(env.Spec.RPO),
 		CreatedAt:       env.CreationTimestamp.Time,
 		Conditions:      conditionViews(env.Status.Conditions),
+		Paused:          newPauseView(env),
 	}
 	if ref := env.Spec.PolicyEnvironmentRef; ref != nil && ref.Name != "" {
 		view.PolicyEnvironment = ref.Name

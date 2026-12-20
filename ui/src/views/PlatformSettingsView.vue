@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { api, type ForkPolicy } from "../lib/api";
 import { loadConfig, platformVersion } from "../lib/config";
 import { versionLabel } from "../lib/updates";
+import { daysAsPauseAfter, pauseAfterDays, pauseAfterLine } from "../lib/previews";
 import { useAsync } from "../lib/useAsync";
 import ConditionsTable from "../components/ConditionsTable.vue";
 import NotificationsPanel from "../components/NotificationsPanel.vue";
@@ -53,6 +54,9 @@ const previewsMax = ref<number>(5);
 // is `none`; this is here for the operator who wants the answer to be the same
 // on every project whatever a project admin sets.
 const forksMax = ref<ForkPolicy>("full");
+// How long a preview may go without a new deploy before the platform pauses
+// it (#656), in days. 0 is a setting — never — and not an empty box.
+const pauseAfter = ref<number>(7);
 const retention = ref<number>(30);
 
 watch(settings, (value) => {
@@ -65,6 +69,7 @@ watch(settings, (value) => {
   releaseRetention.value = value.releaseRetention ?? 10;
   previewsMax.value = value.previewsMaxPerProject ?? 5;
   forksMax.value = value.previewsForksMax ?? "full";
+  pauseAfter.value = pauseAfterDays(value.previewsPauseAfter);
   retention.value = value.logRetentionDays ?? 30;
 });
 
@@ -80,6 +85,7 @@ const dirty = computed(() => {
     releaseRetention.value !== (s.releaseRetention ?? 10) ||
     previewsMax.value !== (s.previewsMaxPerProject ?? 5) ||
     forksMax.value !== (s.previewsForksMax ?? "full") ||
+    pauseAfter.value !== pauseAfterDays(s.previewsPauseAfter) ||
     retention.value !== (s.logRetentionDays ?? 30)
   );
 });
@@ -118,6 +124,7 @@ async function save() {
       releaseRetention: releaseRetention.value,
       previewsMaxPerProject: previewsMax.value,
       previewsForksMax: forksMax.value,
+      previewsPauseAfter: daysAsPauseAfter(pauseAfter.value),
       logRetentionDays: retention.value,
     });
     toast.add({ title: "Settings saved", color: "success", icon: "i-lucide-check" });
@@ -276,6 +283,14 @@ const strategies = [
               >
                 <USelect v-model="forksMax" :items="forkCeilings" class="w-full" />
               </UFormField>
+              <!-- How long a quiet preview keeps running, beside the two other
+                   statements about what previews may take. -->
+              <UFormField
+                label="Pause previews after (days)"
+                help="A preview nothing new has been deployed to for this long is paused, and its release stops being kept on its account. Production and stages are never paused. 0 means never."
+              >
+                <UInputNumber v-model="pauseAfter" :min="0" :max="365" :step="0.5" class="w-40" />
+              </UFormField>
               <UFormField
                 label="Default telemetry retention (days)"
                 help="The number every telemetry class inherits. Setting a class in the retention panel overrides it for that class."
@@ -286,6 +301,7 @@ const strategies = [
             <p class="text-xs text-muted">{{ buildFootprint }}</p>
             <p class="text-xs text-muted">{{ previewCeiling }}</p>
             <p class="text-xs text-muted">{{ forkCeilingLine }}</p>
+            <p class="text-xs text-muted">{{ pauseAfterLine(pauseAfter) }}</p>
             <div class="flex justify-end">
               <UButton :disabled="!dirty" :loading="saving" icon="i-lucide-save" @click="save">Save changes</UButton>
             </div>

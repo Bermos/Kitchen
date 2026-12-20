@@ -455,6 +455,8 @@ give.
 | `kitchen files list/set/rm` | The configuration files the project places into its workloads — what software the platform did not build is configured by | `GET /projects/{name}`, `PATCH /projects/{name}`, `PUT /projects/{name}/files/{file}` |
 | `kitchen rollback` | Put an environment back on an earlier release, saying what that changes first | `GET /releases/{name}/config-diff`, `PATCH /environments/{name}` |
 | `kitchen redeploy` | Deploy the commit an environment is already on again, with the project's settings as they stand | `POST /environments/{name}/redeploy` |
+| `kitchen pause` | Pause a preview: its workloads stop and its release is no longer kept by retention | `GET /environments/{name}`, `POST /environments/{name}/pause` |
+| `kitchen resume` | Bring a paused preview back — a scale-up, or a build of the pull request's head when its release was pruned | `POST /environments/{name}/resume` |
 | `kitchen promote` | Ask for a release to land on an environment; the policy decides | `POST /projects/{name}/promotions` |
 | `kitchen promotions` | What promotions were asked for and what became of them | `GET /projects/{name}/promotions`, `GET /promotions/{name}` |
 | `kitchen projects` | The projects this account can see, with its role on each | `GET /projects` |
@@ -1361,6 +1363,35 @@ promotion it became.
 It also supersedes a deploy that is still in flight, the same way a newer
 commit's release does, which is what unsticks an environment waiting on a
 release that is never going to finish.
+
+### Pausing a preview
+
+The platform pauses a preview nothing has been deployed to for a week — its
+workloads go to zero and its release stops being kept by retention — and a new
+commit on the pull request brings it back. The same two things by hand:
+
+```sh
+kitchen pause  --environment shop-pr-42 --yes
+kitchen resume --environment shop-pr-42
+```
+
+```
+Pausing shop-pr-42 (`kitchen resume --environment shop-pr-42` brings it back)
+Resuming shop-pr-42 on shop-rel-fedcba987654
+Resuming shop-pr-42: its release was pruned, so build shop-bld-fedcba987654-x7k2q rebuilds the pull request and resumes it when it deploys (`kitchen logs --build shop-bld-fedcba987654-x7k2q` follows it)
+```
+
+Both need `--environment`: a project has a preview per open pull request, so
+there is no default that would be right. `pause` asks first, because it takes
+an address somebody may be looking at off the air; `resume` does not. A resume
+answers with `outcome` — `scaleUp` while the preview's release exists,
+`rebuild` once retention has pruned it, with the build named — and `resume`
+also rebuilds a preview that is running but whose release is gone. Pausing
+anything but a preview is a usage error, and pausing a paused preview or
+resuming a running one whose release exists is a conflict (exit code 6). A
+`kitchen redeploy` or `kitchen rollback` of a paused preview resumes it too —
+through its promotion, when the preview has requirements. See
+[Pausing a preview](api/environments.md#pausing-a-preview).
 
 ### Promoting
 

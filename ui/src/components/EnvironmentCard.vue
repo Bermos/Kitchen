@@ -92,6 +92,14 @@ const tone = computed(() => {
       Nothing deployed yet — this environment was declared, and the first build for it deploys here.
     </p>
 
+    <!-- Paused on purpose (#656): nothing runs, so a day of traffic would be a
+         row of zeroes about a preview that is not broken. What brings it
+         back is the useful line. -->
+    <p v-else-if="environment.paused" class="text-[11px] text-dimmed mt-3">
+      Paused {{ environment.paused.reason === "Stale" ? "after a quiet spell" : "on request" }} — a new commit on the
+      pull request brings it back, and so does a developer of the project resuming it.
+    </p>
+
     <!-- Off the edge: the numbers below would be four zeroes about a workload
          that is not broken for having no HTTP traffic. -->
     <p v-else-if="measured && state.kind === 'off-edge'" class="text-[11px] text-dimmed mt-3">

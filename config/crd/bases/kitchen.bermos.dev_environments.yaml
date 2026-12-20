@@ -59,6 +59,22 @@ spec:
                 items:
                   type: string
                 type: array
+              paused:
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  by:
+                    type: string
+                  reason:
+                    enum:
+                    - Stale
+                    - Requested
+                    type: string
+                required:
+                - at
+                - reason
+                type: object
               policyEnvironmentRef:
                 properties:
                   name:
@@ -141,6 +157,9 @@ spec:
             required:
             - projectRef
             type: object
+            x-kubernetes-validations:
+            - message: only a preview environment can be paused
+              rule: '!has(self.paused) || (has(self.type) && self.type == ''preview'')'
           status:
             properties:
               conditions:
@@ -236,6 +255,7 @@ spec:
                 - Live
                 - Degraded
                 - Terminating
+                - Paused
                 type: string
               processes:
                 items:
@@ -393,6 +413,9 @@ spec:
                   verdict:
                     type: string
                 type: object
+              resumedAt:
+                format: date-time
+                type: string
               url:
                 type: string
             type: object

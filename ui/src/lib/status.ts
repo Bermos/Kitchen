@@ -19,11 +19,15 @@ const phaseTones: Record<string, Tone> = {
   // so — the whole point of recording the skip is that a monorepo's ordinary
   // day should not read as seven broken builds or seven releases (#500).
   Skipped: "info",
-  // Environment: Pending | Deploying | Live | Degraded | Terminating
+  // Environment: Pending | Deploying | Live | Degraded | Paused | Terminating
   Pending: "neutral",
   Deploying: "warning",
   Live: "success",
   Degraded: "error",
+  // A preview stopped on purpose — by the platform after a quiet week, or by
+  // somebody (#656). Nothing is wrong and nothing is running; `info` says the
+  // first without pretending the second is a success.
+  Paused: "info",
   Terminating: "neutral",
   // ResourceClaim
   Bound: "success",

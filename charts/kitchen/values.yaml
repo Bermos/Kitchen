@@ -404,6 +404,17 @@ kitchen:
     # half is where a project with claims multiplies. A project may set its
     # own ceiling (`spec.previews.max`), and `0` here is no ceiling at all.
     maxPerProject: 5
+    # -- How long a preview may go without a new deploy before the platform
+    # pauses it: its workloads go to zero, its schedules are suspended, and
+    # its release stops being kept by release retention. The clock is the
+    # latest of the preview's last deploy, its last resume and the newest
+    # build of its pull request — a visit does not reset it. A new commit on
+    # the pull request brings it back, and so does resuming it from the
+    # dashboard or the CLI. On by default: see "Upgrading to previews that
+    # pause themselves" in the README for what the first sweep does.
+    # Production and stages are never paused. A Go duration; `0s` turns
+    # auto-pause off, and anything else below `1h` is read as `1h`.
+    pauseAfter: 168h
   appNamespaces:
     # -- Pod Security level enforced on the namespace each project's builds
     # and workloads run in. Written by the operator as the `enforce`, `audit`

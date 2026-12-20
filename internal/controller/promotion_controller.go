@@ -377,44 +377,16 @@ func (r *PromotionReconciler) apply(
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	if env.Spec.ReleaseRef.Name != release.Name {
-		outgoing := env.Spec.ReleaseRef.Name
-		if err := r.Audit.Record(ctx, audit.Transition{
-			Object:      env,
-			Kind:        audit.KindEnvironment,
-			Controller:  actorPromotionController,
-			Correlation: promotion.Name,
-			From:        outgoing,
-			To:          release.Name,
-			Project:     project.Name,
-			Reason: fmt.Sprintf("promotion %s moved %s onto release %s (%s)",
-				promotion.Name, env.Name, release.Name, promotion.Status.Verdict),
-			Details: map[string]any{
-				"release":         release.Name,
-				"previousRelease": outgoing,
-				"promotion":       promotion.Name,
-				"verdict":         promotion.Status.Verdict,
-				"decisionID":      promotion.Status.DecisionID,
-			},
-		}); err != nil {
-			return ctrl.Result{}, err
-		}
-		env.Spec.ReleaseRef = kitchenv1alpha1.ReleaseReference{Name: release.Name}
-		if err := r.Update(ctx, env); err != nil {
-			return ctrl.Result{}, err
-		}
-		r.Activity.Record(ctx, clickhouse.Event{
-			Type:        clickhouse.EventReleasePromoted,
-			Project:     project.Name,
-			Environment: env.Name,
-			Release:     release.Name,
-			Message:     fmt.Sprintf("promotion %s moved %s onto %s", promotion.Name, env.Name, release.Name),
-		})
-		if env.RecordReleaseMove(outgoing, kitchenv1alpha1.ReleaseMovePromoted, promotion.Name) {
-			if err := r.Status().Update(ctx, env); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
+	// An applied promotion onto a paused preview resumes it (#656), the way a
+	// push, a redeploy or a move does: a release the policy just let land is a
+	// release somebody asked to run. The clock restarts first.
+	resumed, err := r.resumeForPromotion(ctx, promotion, env, release)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if err := r.moveOnto(ctx, promotion, project, env, release, resumed); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// The deployment attestation: the release went live on this environment.
@@ -453,6 +425,98 @@ func (r *PromotionReconciler) apply(
 	log.Info("promotion applied", "promotion", promotion.Name,
 		"environment", env.Name, "release", release.Name)
 	return ctrl.Result{}, r.Status().Update(ctx, promotion)
+}
+
+// moveOnto points the environment at the promotion's release, records the
+// move, and takes a pause off in the same write when resumed says one came
+// off. A promotion of the release the environment already runs moves nothing
+// and records nothing — unless it resumed a paused preview, which is a write
+// of its own.
+func (r *PromotionReconciler) moveOnto(
+	ctx context.Context,
+	promotion *kitchenv1alpha1.Promotion,
+	project *kitchenv1alpha1.Project,
+	env *kitchenv1alpha1.Environment,
+	release *kitchenv1alpha1.Release,
+	resumed string,
+) error {
+	outgoing := env.Spec.ReleaseRef.Name
+	moved := outgoing != release.Name
+	if !moved && resumed == "" {
+		return nil
+	}
+	if moved {
+		if err := r.Audit.Record(ctx, audit.Transition{
+			Object:      env,
+			Kind:        audit.KindEnvironment,
+			Controller:  actorPromotionController,
+			Correlation: promotion.Name,
+			From:        outgoing,
+			To:          release.Name,
+			Project:     project.Name,
+			Reason: fmt.Sprintf("promotion %s moved %s onto release %s (%s)",
+				promotion.Name, env.Name, release.Name, promotion.Status.Verdict),
+			Details: map[string]any{
+				"release":         release.Name,
+				"previousRelease": outgoing,
+				"promotion":       promotion.Name,
+				"verdict":         promotion.Status.Verdict,
+				"decisionID":      promotion.Status.DecisionID,
+			},
+		}); err != nil {
+			return err
+		}
+	}
+	env.Spec.ReleaseRef = kitchenv1alpha1.ReleaseReference{Name: release.Name}
+	env.Spec.Paused = nil
+	if err := r.Update(ctx, env); err != nil {
+		return err
+	}
+	if resumed != "" {
+		r.Activity.Record(ctx, PreviewResumedEvent(env, "", resumed))
+	}
+	if !moved {
+		return nil
+	}
+	r.Activity.Record(ctx, clickhouse.Event{
+		Type:        clickhouse.EventReleasePromoted,
+		Project:     project.Name,
+		Environment: env.Name,
+		Release:     release.Name,
+		Message:     fmt.Sprintf("promotion %s moved %s onto %s", promotion.Name, env.Name, release.Name),
+	})
+	if env.RecordReleaseMove(outgoing, kitchenv1alpha1.ReleaseMovePromoted, promotion.Name) {
+		return r.Status().Update(ctx, env)
+	}
+	return nil
+}
+
+// resumeForPromotion is the first half of an applied promotion resuming a
+// paused preview: the audit record, then the clock (MarkResumed), both before
+// the pause comes off in moveOnto. It answers the sentence the feed entry
+// carries, or "" for an environment that is not paused.
+func (r *PromotionReconciler) resumeForPromotion(
+	ctx context.Context,
+	promotion *kitchenv1alpha1.Promotion,
+	env *kitchenv1alpha1.Environment,
+	release *kitchenv1alpha1.Release,
+) (string, error) {
+	if !env.IsPaused() {
+		return "", nil
+	}
+	sentence := fmt.Sprintf("preview %s was resumed: promotion %s applied release %s to it",
+		env.Name, promotion.Name, release.Name)
+	transition := ResumedTransition(env, env.Spec.Paused, sentence)
+	transition.Controller = actorPromotionController
+	transition.Correlation = promotion.Name
+	transition.Details["promotion"] = promotion.Name
+	if err := r.Audit.Record(ctx, transition); err != nil {
+		return "", err
+	}
+	if err := MarkResumed(ctx, r.Client, env, time.Now()); err != nil {
+		return "", err
+	}
+	return sentence, nil
 }
 
 // attestDeployment mints the reserved deployment/v1 attestation on the

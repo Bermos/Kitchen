@@ -205,6 +205,9 @@ func (s *Server) redeployEnvironment(w http.ResponseWriter, req *http.Request) {
 		view.Message = fmt.Sprintf(
 			"%s was cut from the same commit with %s's current settings, and awaits %s's requirements",
 			fresh.Name, project.Name, env.Name)
+		if env.IsPaused() {
+			view.Message += "; the preview is paused, and the promotion resumes it when it applies"
+		}
 		writeJSON(w, http.StatusAccepted, view)
 		return
 	}
@@ -212,6 +215,7 @@ func (s *Server) redeployEnvironment(w http.ResponseWriter, req *http.Request) {
 	// A redeploy supersedes whatever the environment is on, exactly the way a
 	// newer commit's release does — including one whose deploy is still in
 	// flight, which is the wedge this route exists to end.
+	wasPaused := env.IsPaused()
 	if !s.pointEnvironmentAt(w, req, env, fresh, releaseMove{
 		reason: kitchenv1alpha1.ReleaseMoveSuperseded,
 		verb:   "redeployed as", event: clickhouse.EventReleaseRedeployed,
@@ -220,6 +224,9 @@ func (s *Server) redeployEnvironment(w http.ResponseWriter, req *http.Request) {
 	}
 	view.Message = fmt.Sprintf("%s is deploying %s: the same commit as %s, with %s's current settings",
 		env.Name, fresh.Name, current.Name, project.Name)
+	if wasPaused {
+		view.Message += "; it was paused, and a redeploy resumes it"
+	}
 	// Redeploying is the resolving action, so it acknowledges what the
 	// catalogue is saying about this environment. See ackByAction.
 	s.ackByAction(ctx, project.Name, env.Name, "redeploying "+env.Name)
