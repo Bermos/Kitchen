@@ -866,7 +866,8 @@ means it also surfaces on the environment's diagnostics strip.
 | `pvc.filling` | volume ≥ 85% used | `kubelet_stats` volume group (new) |
 | `volume.attach-failed` | FailedAttachVolume / FailedMount warnings | `k8s_events` — the CSI-misbehaving detector |
 | `store.disk` | the store's data volume past threshold, as the kubelet measures it (`system.parts` is the share of it that is telemetry, not the fill) | volume stats + `system.parts` |
-| `platform.volume-filling` | one of the platform's own volumes other than the store's — the registry's, the accounts database's, the object store's — ≥ 76.5% used (warning) or ≥ 85% (critical), naming what stops when it is full and how to grow it. It warns earlier than `pvc.filling` because these volumes are written in bursts: the bundled registry refused pushes with ENOSPC at a reading of 85% | volume stats + `status.storage.volumes` on the Kitchen singleton |
+| `platform.volume-filling` | one of the platform's own volumes other than the store's — the registry's, the accounts database's, the object store's — ≥ 76.5% used (warning) or ≥ 85% (critical), naming what stops when it is full and how to grow it. It warns earlier than `pvc.filling` because these volumes are written in bursts: the bundled registry refused pushes with ENOSPC at a reading of 85%. For the registry it also names the largest repositories on the volume, so whoever reads it knows whose builds to look at | volume stats + `status.storage.volumes` on the Kitchen singleton; the largest repositories from `status.registryVolume.largest` |
+| `registry.gc-failing` | the bundled registry's garbage collector failed on its latest run for one or more repositories (critical), naming them and the registry's error, and saying what the reserve on the registry's volume has already done: still held (and about to be released, when the failure is a full disk), released and failed again since (so the reserve is spent: grow the volume, then keep fewer releases), or not kept at all. A failure for lack of space no later than the reserve's last release (or, while it is held, its last creation) is one the keeper already answered — the collector's next run has the room — and raises nothing. Clears once every failing repository's next collection succeeds | `status.registryVolume.gc` on the Kitchen singleton, which the operator copies from the registry keeper — the sidecar that reads the collector's outcome out of zot's log |
 | `store.ingest-stalled` | newest row in `otel_logs` older than N minutes while pods run | store |
 | `ingest.flows-lost` | Relay reported lost events / follower reconnects with gaps | follower's own accounting (§3.2) |
 
@@ -1099,6 +1100,7 @@ additive rather than a rewrite.
 | `platform.volume-filling` | — | ticket |
 | `pvc.filling` | ticket | ticket |
 | `pvc.pending` | — | ticket |
+| `registry.gc-failing` | — | ticket |
 | `release.image-missing` | ticket | ticket |
 | `route.rejected` | page | ticket |
 | `store.disk` | — | ticket |

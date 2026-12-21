@@ -792,6 +792,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The registry's volume keeper (#650) is a sidecar in the registry's pod
+	// with no credential of its own; this asks it what it knows — the
+	// reserve, the collector's outcomes, the largest repositories — and
+	// records it on the singleton. Leader-elected, and it idles on an
+	// installation with no bundled registry.
+	if err := mgr.Add(&controller.RegistryKeeperWatcher{Client: mgr.GetClient()}); err != nil {
+		setupLog.Error(err, "unable to add the registry keeper watcher to manager")
+		os.Exit(1)
+	}
+
 	// The preview pause sweep (#656): a preview nothing has been deployed to
 	// for `spec.previews.pauseAfter` is paused, so that it stops running and
 	// stops pinning its release. Leader-elected, and it idles when the

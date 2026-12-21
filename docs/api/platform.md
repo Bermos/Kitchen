@@ -332,7 +332,14 @@ the health of the one database Kitchen runs itself:
                            "namespace": "kitchen-system",
                            "image": "registry.apps.example.com/shop:0c1d2e3f4a5b@sha256:…",
                            "environments": ["shop-production"]}],
-              "message": "31 repositories: 96 tags kept, 412 removed, 1 images tagged so the registry keeps them; …"},
+              "message": "31 repositories: 96 tags kept, 412 removed, 1 images tagged so the registry keeps them; …",
+              "volume": {"observedAt": "2026-12-20T12:05:00Z",
+                         "reserve": {"state": "Held", "size": 1073741824, "floor": 134217728,
+                                     "createdAt": "2026-12-19T08:00:00Z"},
+                         "gc": {"enabled": true, "lastSuccess": "2026-12-20T12:01:30Z"},
+                         "largest": [{"repository": "shop", "bytes": 9663676416},
+                                     {"repository": "shop/worker", "bytes": 2147483648}],
+                         "largestMeasuredAt": "2026-12-20T12:00:00Z"}},
  "usageMessage": "this installation has no telemetry store, so how full each volume is is unknown rather than zero …"}
 ```
 
@@ -470,6 +477,44 @@ it removes it, and a pass the audit log refuses removes nothing. The block is
 absent where the platform runs no registry of its own; `enabled: false` is
 `spec.registry.prune` turned off, which leaves every tag where it is.
 
+`registry.volume` is whether the registry is managing to throw the rest away,
+as the **registry keeper** — a sidecar in the registry's pod — last told the
+operator (`status.registryVolume` on the Kitchen singleton). zot's garbage
+collector needs free space to delete anything: it rewrites each repository's
+index through a temporary file on the same volume, so on a volume with no
+bytes free every collection fails and the registry stays full. So the keeper
+holds a **reserve** on that volume — `registry.reserve.size`, 1 GiB by
+default — and deletes it when, and only when, the collector fails for lack of
+room. That lands in the middle of a collection, so the collector is what gets
+the space; releasing it any earlier, on free space running low, would hand it
+to the pushes filling the volume and leave the collector nothing when it next
+ran. It is put back once `registry.reserve.floor` (128Mi, at least 16Mi) and
+the reserve both fit, so that the volume keeps that much headroom.
+`reserve.state` is `Held`, `Released` (with `reason` and `releasedAt`),
+`Waiting` (never yet had room for the floor and the reserve together) or `Off`
+(with `reason`: its size is 0, or the registry has no persistent volume). `gc`
+is the collector's outcome as zot's own log reports it — the keeper passes
+that log through and reads it, which is the only place zot says why a
+collection failed: `lastSuccess`, `lastFailure` with `lastError`, and
+`failing`, the repositories whose latest collection failed, each with `at`,
+`noSpace` when it was for lack of room, and `answered` when the keeper has
+already done what it can about it — the failure was for lack of room and is
+no later than the reserve's last release (or, while the reserve is held, its
+last creation), so the collector's next run has the space. `registry.gc-failing` (critical) raises on the failures
+that are not answered and clears when each repository's next collection
+succeeds; an answered one is drawn as recovering. A repository that is never
+collected again leaves the list after two collection intervals and one whole
+sweep at its slowest (zot pauses up to 30 seconds before each repository).
+`enabled: false` is a registry whose collector is off. `largest` names the
+repositories taking the most room on the volume, measured on disk every ten
+minutes — what is tagged, what waits to be collected and what never finished
+uploading — which is also what `platform.volume-filling` names for the
+registry. A layer several repositories share is stored once and counted in
+each, so the sizes can add up to more than the volume holds. `error` is why
+the operator could not read the keeper the last time it asked, beside its last
+answer from `observedAt`. The block is absent until the operator has read the
+keeper once.
+
 **The platform's own volumes have a signal of their own**, beside the store's.
 Every row carrying a `resize` block other than the store's — the bundled
 registry's, the accounts database's Postgres, the object store's — is judged by
@@ -482,10 +527,12 @@ push stages every layer before it commits, and the kubelet samples between
 pushes — and the registry has been seen refusing pushes with `ENOSPC` at a
 reading of 85% on a 20Gi volume. The finding is scoped to the claim, lands on
 this screen's row, and says what stops when the volume is full (for the
-registry, builds fail to push their images) and what to do about it: grow it
+registry, builds cannot push their images) and what to do about it: grow it
 here, which is the route below, or — for the registry — keep fewer releases
 per project with `builds.releaseRetention`, since the registry keeps exactly
-the images a Release references (see `registry` above). A
+the images a Release references (see `registry` above). For the registry it
+also names the largest repositories on the volume (`registry.volume.largest`),
+so whoever reads it knows whose builds to look at. A
 volume whose storage class admits no expansion is not offered the resize. A
 volume with no `usage` is not judged at all: an unmeasured disk is not a full
 one. The store's volume is left to `store.disk`, which knows the retention

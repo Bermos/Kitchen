@@ -689,6 +689,19 @@ app.kubernetes.io/name: {{ include "kitchen.name" . }}-registry
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{/*
+The registry's reserve, as the keeper is told it: none where the volume is the
+node's disk rather than a claim of the registry's own, and the chart's default
+where an upgrade reused values from before the reserve existed.
+*/}}
+{{- define "kitchen.registryReserveSize" -}}
+{{- if .Values.registry.persistence.enabled }}
+{{- toString (dig "reserve" "size" "1Gi" .Values.registry) }}
+{{- else }}
+{{- "0" }}
+{{- end }}
+{{- end }}
+
 {{- define "kitchen.registryImage" -}}
 {{- printf "%s:%s" .Values.registry.image.repository .Values.registry.image.tag }}
 {{- end }}
@@ -1309,6 +1322,19 @@ does not run in.
 {{- end }}
 {{- if not .Values.registry.auth.username }}
 {{- fail "registry.auth.username is required when registry.enabled: the registry admits no anonymous access, because publishing it on the base domain puts it on the internet." }}
+{{- end }}
+{{- if eq (int .Values.registry.service.port) 5001 }}
+{{- fail "registry.service.port cannot be 5001: that is the port the registry's volume keeper answers the operator on, beside the registry in the same pod. Choose another port for the registry." }}
+{{- end }}
+{{- range $name := list "size" "floor" }}
+{{- $value := toString (dig "reserve" $name "0" $.Values.registry) }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $value) }}
+{{- fail (printf "registry.reserve.%s must be a size such as 1Gi or 128Mi (got %q): the keeper reads it as a Kubernetes quantity, and would refuse to start." $name $value) }}
+{{- end }}
+{{- end }}
+{{- $reserve := include "kitchen.registryReserveSize" . }}
+{{- if and (not (regexMatch "^0+(\\.0+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $reserve)) (not (has (lower (toString .Values.registry.logLevel)) (list "debug" "info"))) }}
+{{- fail (printf "registry.logLevel %q hides the registry's garbage collector from its volume keeper: zot logs a collection that succeeded at info, and the keeper reads the log to know the collector is working again after the reserve was released, so above info a failure is never seen to clear. Set registry.logLevel to info (or debug), or turn the reserve off with registry.reserve.size=0." (toString .Values.registry.logLevel)) }}
 {{- end }}
 {{- end }}
 {{- if and .Values.objectStore.enabled (not (get (default dict .Values.objectStore) "tls")) }}

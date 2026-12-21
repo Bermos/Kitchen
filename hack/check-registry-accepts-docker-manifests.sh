@@ -31,7 +31,7 @@ WORK="$(mktemp -d)"
 CONTAINER="kitchen-registry-mediatype-check-$$"
 TOKEN_PID=""
 cleanup() {
-  docker rm --force "${CONTAINER}" >/dev/null 2>&1 || true
+  docker rm --force --volumes "${CONTAINER}" >/dev/null 2>&1 || true
   [ -z "${TOKEN_PID}" ] || kill "${TOKEN_PID}" 2>/dev/null || true
   rm -rf "${WORK}"
 }
@@ -116,12 +116,20 @@ echo "starting the registry token service on the chart's signing key"
   -account "beta.push:${BETA_PASSWORD}:project=beta" &
 TOKEN_PID=$!
 
+# The chart's config sends zot's log to a file the registry keeper passes
+# through (#650), so the directory has to exist and the log is read from it.
+registry_log() {
+  docker logs "${CONTAINER}" || true
+  docker cp "${CONTAINER}:/var/log/zot/zot.log" - 2>/dev/null | tar -xO 2>/dev/null || true
+}
+
 echo "starting ${REGISTRY_IMAGE} on the chart's own config"
 # shellcheck disable=SC2086  # REGISTRY_ARGS is an argument list
 docker run --detach --name "${CONTAINER}" \
   --publish 127.0.0.1:0:"${REGISTRY_PORT}" \
   --volume "${WORK}/config.json:/etc/zot/config/config.json:ro" \
   --volume "${WORK}/token.crt:/etc/zot/token/token.crt:ro" \
+  --volume /var/log/zot \
   "${REGISTRY_IMAGE}" ${REGISTRY_ARGS} >/dev/null  # word splitting is the point
 
 ADDRESS="$(docker port "${CONTAINER}" "${REGISTRY_PORT}/tcp" | head -n1)"
@@ -137,13 +145,13 @@ for _ in $(seq 1 60); do
 done
 curl --fail --silent --output /dev/null "${BASE}/readyz" || {
   echo "::error::the registry never became ready on the chart's config"
-  docker logs "${CONTAINER}" || true
+  registry_log
   exit 1
 }
 
 if ! python3 "${HERE}/registry-push-check.py" "${BASE}" "${REGISTRY_USER}" "${REGISTRY_PASSWORD}" \
   alpha.push "${ALPHA_PASSWORD}" alpha.pull "${ALPHA_PULL_PASSWORD}" beta.push "${BETA_PASSWORD}"; then
-  docker logs "${CONTAINER}" || true
+  registry_log
   exit 1
 fi
 
@@ -155,6 +163,6 @@ echo "checking the registry prune pass's requests against the chart's registry"
 (cd "${HERE}/.." && go build -o "${WORK}/registry-prune-check" ./hack/registry-prune-check)
 if ! "${WORK}/registry-prune-check" -registry "${BASE}" -service "${REGISTRY_SERVICE}" \
   -key "${WORK}/token.key" -repository alpha/worker -tag seed; then
-  docker logs "${CONTAINER}" || true
+  registry_log
   exit 1
 fi

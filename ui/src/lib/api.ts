@@ -4509,6 +4509,54 @@ export interface RegistryPrune {
   skipped?: { repository: string; reason: string }[];
   missing?: RegistryMissingImage[];
   message?: string;
+  /** What the keeper beside the registry last reported about its volume.
+   * Absent until the operator has read it once. */
+  volume?: RegistryVolume;
+}
+
+/** One repository whose latest collection failed. `answered` is a failure
+ * for lack of space the keeper already released the reserve for: it waits
+ * for the collector's next run, and `registry.gc-failing` does not raise on
+ * it. */
+export interface RegistryGCFailure {
+  repository: string;
+  at: string;
+  noSpace?: boolean;
+  answered?: boolean;
+}
+
+/** Where the reserve on the registry's volume stands. */
+export type RegistryReserveState = "Held" | "Released" | "Waiting" | "Off";
+
+/** The registry's volume: the reserve that lets a full volume still collect
+ * its garbage, the garbage collector's outcome as the registry's log reports
+ * it, and the repositories taking the most room. `error` is why the keeper
+ * did not answer the last time it was asked; everything else is its answer
+ * from `observedAt`. */
+export interface RegistryVolume {
+  observedAt?: string;
+  error?: string;
+  reserve?: {
+    state: RegistryReserveState;
+    /** Bytes. */
+    size: number;
+    /** Headroom left free when the reserve is put back. */
+    floor: number;
+    reason?: string;
+    releasedAt?: string;
+    createdAt?: string;
+    error?: string;
+  };
+  gc?: {
+    enabled: boolean;
+    lastSuccess?: string;
+    lastFailure?: string;
+    lastError?: string;
+    /** Repositories whose latest collection failed. */
+    failing?: RegistryGCFailure[];
+  };
+  largest?: { repository: string; bytes: number }[];
+  largestMeasuredAt?: string;
 }
 
 /** One class of what the platform keeps: the rule in force, where the number

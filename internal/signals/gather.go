@@ -244,6 +244,7 @@ func gatherKitchen(ctx context.Context, reader client.Client, snapshot *Snapshot
 		Volumes:            platformVolumes(kitchen),
 		RetentionDays:      retention.Resolve(kitchen).LongestTelemetry(),
 	}
+	snapshot.Platform.RegistryVolume = kitchen.Status.RegistryVolume
 	if prune := kitchen.Status.RegistryPrune; prune != nil {
 		snapshot.Platform.MissingImages = prune.Missing
 		if prune.LastPass != nil {

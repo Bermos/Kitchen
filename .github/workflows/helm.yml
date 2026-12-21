@@ -274,6 +274,91 @@ jobs:
           print("the registry config parses, and leaves tags to the operator while collecting what is untagged")
           CHECK
 
+      - name: Check the registry's volume keeper is rendered as the operator expects
+        run: |
+          set -euo pipefail
+          # The keeper is the operator's own image beside zot, on zot's own
+          # volume (the reserve frees nothing on any other filesystem), reading
+          # the log file zot is told to write, on the port the operator asks —
+          # 5001, compiled into internal/registrykeeper. And without a claim of
+          # its own the registry's volume is the node's disk, which the
+          # reserve must not take a gigabyte of.
+          render() {
+            helm template kitchen charts/kitchen --namespace kitchen-system ${CHART_BASE} ${CHART_ACME} "$@" \
+              -s templates/registry/configmap.yaml -s templates/registry/statefulset.yaml \
+              -s templates/registry/service.yaml
+          }
+          render > /tmp/registry-keeper.yaml
+          render --set registry.persistence.enabled=false > /tmp/registry-keeper-ephemeral.yaml
+          render --set registry.retention.enabled=false > /tmp/registry-keeper-nogc.yaml
+          python3 <<'CHECK'
+          import json, sys, yaml
+
+          def load(path):
+              objects = [d for d in yaml.safe_load_all(open(path)) if d]
+              config = json.loads(next(d for d in objects if d["kind"] == "ConfigMap")["data"]["config.json"])
+              sts = next(d for d in objects if d["kind"] == "StatefulSet")
+              services = [d for d in objects if d["kind"] == "Service"]
+              return config, sts, services
+
+          def keeper_of(sts):
+              containers = {c["name"]: c for c in sts["spec"]["template"]["spec"]["containers"]}
+              if "keeper" not in containers:
+                  sys.exit("::error::the registry's pod has no keeper container")
+              return containers["registry"], containers["keeper"]
+
+          def arg(keeper, name):
+              return next((a.split("=", 1)[1] for a in keeper["args"] if a.startswith(f"--{name}=")), None)
+
+          config, sts, services = load("/tmp/registry-keeper.yaml")
+          registry, keeper = keeper_of(sts)
+          if keeper["command"] != ["/registry-keeper"]:
+              sys.exit(f"::error::the keeper runs {keeper['command']}")
+          if keeper["image"].split(":")[0] != "ghcr.io/bermos/kitchen":
+              sys.exit(f"::error::the keeper runs {keeper['image']}, not the operator's image")
+          data = {m["name"]: m["mountPath"] for m in registry["volumeMounts"]}["data"]
+          if {m["name"]: m["mountPath"] for m in keeper["volumeMounts"]}.get("data") != data or arg(keeper, "root") != data:
+              sys.exit("::error::the keeper does not keep its reserve on the registry's own volume")
+          if config["storage"]["rootDirectory"] != data:
+              sys.exit("::error::zot stores somewhere other than the volume the keeper watches")
+          if arg(keeper, "log") != config["log"].get("output"):
+              sys.exit(f"::error::zot logs to {config['log'].get('output')!r}, the keeper follows {arg(keeper, 'log')!r}")
+          if arg(keeper, "reserve") != "1Gi" or arg(keeper, "floor") != "128Mi" or arg(keeper, "gc-interval") != "1h":
+              sys.exit(f"::error::the keeper's defaults are {keeper['args']}")
+          if [p["containerPort"] for p in keeper["ports"]] != [5001] or "readinessProbe" in keeper:
+              sys.exit("::error::the keeper answers on 5001, and has no readiness probe to take the registry out of its Service")
+          annotations = sts["spec"]["template"]["metadata"]["annotations"]
+          if annotations.get("kubectl.kubernetes.io/default-container") != "keeper":
+              sys.exit("::error::zot's log is the keeper's output, so the keeper is the pod's default container")
+          main = next(s for s in services if not s["metadata"]["name"].endswith("-headless"))
+          if {p["name"]: p["port"] for p in main["spec"]["ports"]}.get("keeper") != 5001:
+              sys.exit("::error::the operator reaches the keeper on the registry's Service, port 5001")
+
+          _, sts, _ = load("/tmp/registry-keeper-ephemeral.yaml")
+          if arg(keeper_of(sts)[1], "reserve") != "0" or "--ephemeral" not in keeper_of(sts)[1]["args"]:
+              sys.exit("::error::a registry without a volume of its own keeps a reserve on the node's disk, or does not say why")
+          if "--ephemeral" in keeper["args"]:
+              sys.exit("::error::a registry with a volume of its own is told it has none")
+          _, sts, _ = load("/tmp/registry-keeper-nogc.yaml")
+          if arg(keeper_of(sts)[1], "gc-interval") != "0s":
+              sys.exit("::error::a registry with its collector off tells the keeper to expect one")
+          print("the keeper shares zot's volume and log, answers on 5001, and keeps no reserve on a node's disk")
+          CHECK
+
+          # A service port that is the keeper's is refused, as are sizes the
+          # keeper would refuse to start on, and a log level that hides the
+          # collector's successes from it while it keeps a reserve.
+          for bad in "registry.service.port=5001" "registry.reserve.size=lots" "registry.reserve.floor=1 Gi" \
+                     "registry.logLevel=warn"; do
+            if helm template kitchen charts/kitchen --namespace kitchen-system ${CHART_BASE} ${CHART_ACME} \
+                 --set "${bad}" >/dev/null 2>&1; then
+              echo "::error::the chart rendered with ${bad}"
+              exit 1
+            fi
+          done
+          helm template kitchen charts/kitchen --namespace kitchen-system ${CHART_BASE} ${CHART_ACME} \
+            --set registry.logLevel=warn --set registry.reserve.size=0 >/dev/null
+
       # The registry authenticates nobody itself: the check runs the
       # operator's token service beside it, built from this checkout.
       - name: Set up Go
@@ -291,6 +376,17 @@ jobs:
       # no other project's, which is what the token service is for.
       - name: Check the registry accepts the manifests builds push
         run: hack/check-registry-accepts-docker-manifests.sh
+
+      # zot's collector rewrites every repository's index through a file on
+      # the same volume, so a volume with no bytes free cannot be collected
+      # and stays full (#650). The script runs the chart's zot and the
+      # registry keeper built from this checkout as the registry's pod runs
+      # them, on a tmpfs small enough to fill: it fills it to the last byte,
+      # and requires the collector to fail for lack of space, the keeper to
+      # release its reserve because of it, the next collection to reclaim the
+      # untagged images, the reserve to come back, and a push to work again.
+      - name: Check the registry recovers from a full volume by itself
+        run: hack/check-registry-recovers-from-a-full-volume.sh
 
       - name: Check no immutable field carries a versioned label
         run: |
@@ -1505,6 +1601,33 @@ jobs:
             echo "::error::the git webhook receiver did not answer a ping"
             exit 1
           }
+
+      # The keeper is a sidecar in the registry's pod and the operator reads
+      # it over the network, so the half of #650 no docker run can prove is a
+      # kubelet's: the keeper starts as the pod's user on a read-only root
+      # filesystem, holds its reserve on a real claim, and the operator reaches
+      # its port through the registry's Service — past the platform
+      # namespace's default deny on the Cilium leg, which enforces it — and
+      # records the answer on the singleton.
+      - name: Verify the registry's volume keeper reports to the operator
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            state=$(kubectl get kitchen default -o jsonpath='{.status.registryVolume.reserve.state}')
+            gc=$(kubectl get kitchen default -o jsonpath='{.status.registryVolume.gc.enabled}')
+            if [ "${state}" = Held ] && [ "${gc}" = true ]; then
+              kubectl get kitchen default -o jsonpath='{.status.registryVolume}'; echo
+              echo "the keeper holds its reserve, and the operator recorded it"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::status.registryVolume never said the reserve is held (state ${state:-absent}, gc ${gc:-absent})"
+          kubectl get kitchen default -o jsonpath='{.status.registryVolume}' || true; echo
+          kubectl -n kitchen-system describe pod kitchen-registry-0 || true
+          kubectl -n kitchen-system logs kitchen-registry-0 -c keeper --tail=50 || true
+          kubectl -n kitchen-system logs -l control-plane=controller-manager --tail=100 | grep -i keeper || true
+          exit 1
 
       - name: Verify the network policies select the pods they name
         run: |

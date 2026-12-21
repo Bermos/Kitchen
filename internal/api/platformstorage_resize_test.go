@@ -370,3 +370,64 @@ func TestPlatformStorageSaysWhatTheRegistryPruneDid(t *testing.T) {
 		t.Errorf("a platform with no registry of its own draws no registry block: %+v", body.Registry)
 	}
 }
+
+// Beside what the pass removed, whether the registry is managing to reclaim
+// it: the keeper's reserve, the collector's failures, and who takes the room.
+func TestPlatformStorageSaysWhetherTheRegistryCanCleanUp(t *testing.T) {
+	h := newHarness(t, nil, fixtures()...)
+	ctx := context.Background()
+
+	kitchen := &kitchenv1alpha1.Kitchen{}
+	if err := h.server.Client.Get(ctx, types.NamespacedName{Name: controller.KitchenSingletonName}, kitchen); err != nil {
+		t.Fatal(err)
+	}
+	kitchen.Spec.Registry.Enabled = true
+	if err := h.server.Client.Update(ctx, kitchen); err != nil {
+		t.Fatal(err)
+	}
+	if body := decode[platformStorageBody](t, h.do(t, http.MethodGet, "/api/v1/platform/storage", "")); body.Registry == nil ||
+		body.Registry.Volume != nil {
+		t.Fatalf("a keeper the operator has not read yet draws no volume block: %+v", body.Registry)
+	}
+
+	failed := metav1.NewTime(time.Date(2026, 12, 20, 12, 5, 0, 0, time.UTC))
+	kitchen.Status.RegistryVolume = &kitchenv1alpha1.RegistryVolumeStatus{
+		ObservedAt: &failed,
+		Reserve: &kitchenv1alpha1.RegistryReserveStatus{
+			State: kitchenv1alpha1.RegistryReserveReleased, Size: 1 << 30, Floor: 128 << 20, ReleasedAt: &failed,
+			Reason: "the registry's garbage collector failed for lack of space",
+		},
+		GC: &kitchenv1alpha1.RegistryGCStatus{
+			Enabled: true, LastFailure: &failed, LastError: "no space left on device", Failing: []kitchenv1alpha1.RegistryGCFailure{
+				{Repository: "blog", At: failed, NoSpace: true},
+			},
+		},
+		Largest: []kitchenv1alpha1.RegistryRepositoryUsage{{Repository: "blog", Bytes: 9 << 30}},
+	}
+	if err := h.server.Client.Update(ctx, kitchen); err != nil {
+		t.Fatal(err)
+	}
+
+	res := h.do(t, http.MethodGet, "/api/v1/platform/storage", "")
+	volume := decode[platformStorageBody](t, res).Registry.Volume
+	if volume == nil || volume.Reserve == nil || volume.Reserve.State != kitchenv1alpha1.RegistryReserveReleased ||
+		volume.Reserve.ReleasedAt == nil || !volume.Reserve.ReleasedAt.Equal(failed.Time) {
+		t.Fatalf("the reserve is on the screen: %+v", volume)
+	}
+	if volume.GC == nil || !volume.GC.Enabled || len(volume.GC.Failing) != 1 || volume.GC.LastError == "" {
+		t.Fatalf("the collector's failure is on the screen: %+v", volume.GC)
+	}
+	// Released for it at the moment it failed: answered, so the screen draws
+	// it recovering and registry.gc-failing stays quiet.
+	if failure := volume.GC.Failing[0]; failure.Repository != "blog" || !failure.NoSpace || !failure.Answered ||
+		!failure.At.Equal(failed.Time) {
+		t.Errorf("the failure carries its time, its cause and whether the keeper answered it: %+v", failure)
+	}
+	if len(volume.Largest) != 1 || volume.Largest[0].Bytes != 9<<30 {
+		t.Errorf("the largest repositories are on the screen: %+v", volume.Largest)
+	}
+	raw := h.do(t, http.MethodGet, "/api/v1/platform/storage", "").Body.String()
+	if !strings.Contains(raw, `"volume":{"observedAt":"2026-12-20T12:05:00Z"`) || strings.Contains(raw, `"createdAt"`) {
+		t.Errorf("times are UTC and an absent one is absent, not zero: %s", raw)
+	}
+}

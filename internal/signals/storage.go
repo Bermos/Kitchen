@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -43,6 +44,10 @@ const (
 // SignalPlatformVolumeFilling is store.disk asked of the platform's other
 // volumes: the registry's, the accounts database's, the object store's.
 const SignalPlatformVolumeFilling ID = "platform.volume-filling"
+
+// SignalRegistryGCFailing is the registry's garbage collector failing, as the
+// keeper beside it read zot's log (#650).
+const SignalRegistryGCFailing ID = "registry.gc-failing"
 
 // The event reasons the CSI path raises when a volume will not come up.
 var attachFailureReasons = []string{"FailedAttachVolume", "FailedMount"}
@@ -105,6 +110,19 @@ func storageSignals() []Signal {
 		// row for is simply not judged: an absent reading is not a full disk.
 		Requires: []Input{InputKitchen, InputVolumeStats},
 		Evaluate: evaluatePlatformVolumeFilling,
+	}, {
+		ID:       SignalRegistryGCFailing,
+		Version:  1,
+		Audience: AudienceOperator,
+		// A ticket at critical, like platform.volume-filling at full: what
+		// it says is that the registry has stopped cleaning up, which turns
+		// into every build failing to push over hours, not minutes — and the
+		// volume filling up says the same thing again when it gets there.
+		Tiers:   Tiers{Operator: TierTicket},
+		Summary: "the registry's garbage collector is failing, so nothing it was meant to reclaim comes back",
+		// The keeper's report, as the operator recorded it on the singleton.
+		Requires: []Input{InputKitchen},
+		Evaluate: evaluateRegistryGCFailing,
 	}, {
 		ID:       SignalIngestStalled,
 		Version:  2,
@@ -379,8 +397,11 @@ type platformVolumeRole struct {
 var platformVolumeRoles = map[string]platformVolumeRole{
 	"registry": {
 		name:        "image registry",
-		consequence: "once it is full, builds fail to push their images and nothing new deploys",
-		lever:       "or keep fewer releases per project (the release retention in the build settings), since the registry keeps exactly the images releases reference",
+		consequence: "once full, builds cannot push and nothing new deploys",
+		// The registry keeps exactly the images releases reference, which
+		// is what makes the release retention its lever. Said briefly: the
+		// detail also names the largest repositories, and is bounded.
+		lever: "or keep fewer releases per project (build settings)",
 	},
 	"postgres": {
 		name:        "accounts database",
@@ -456,18 +477,234 @@ func platformVolumeFinding(
 		severity = SeverityCritical
 	}
 	scope := Scope{Kind: ScopeVolume, Namespace: controller.PlatformNamespace, Name: volume.Claim}
+	detail := sentence(
+		// "the registry's volume" rather than "claim", because
+		// pvc.filling says the latter about the same claim from 85%.
+		fmt.Sprintf("%s of %s used on the %s's volume %s", bytes(float64(volume.UsedBytes)),
+			bytes(float64(volume.CapacityBytes)), role.name, volume.Claim),
+		role.consequence,
+		growClause(platformVolume, volume.Claim),
+		role.lever,
+	)
 	return fire(SignalPlatformVolumeFilling, severity, scope, snapshot.Now,
 		fmt.Sprintf("%s volume %s full", role.name, percent(volume.UsedFraction)),
-		sentence(
-			// "the registry's volume" rather than "claim", because
-			// pvc.filling says the latter about the same claim from 85%.
-			fmt.Sprintf("%s of %s used on the %s's volume %s", bytes(float64(volume.UsedBytes)),
-				bytes(float64(volume.CapacityBytes)), role.name, volume.Claim),
-			role.consequence,
-			growClause(platformVolume, volume.Claim),
-			role.lever,
-		),
+		sentence(detail, largestClause(snapshot, platformVolume, MaxDetailLength-len(detail)-len("; "))),
 		claimEvidence(controller.PlatformNamespace, volume.Claim))
+}
+
+// registryComponent is the registry's `app.kubernetes.io/component`.
+const registryComponent = "registry"
+
+// largestClause names the repositories filling the registry's volume, as the
+// keeper last measured them, so that whoever reads the finding knows whose
+// builds to look at — the cure is very often in that project's own image, a
+// large layer that changes on every build, rather than in the registry. It
+// names as many as fit in room bytes and counts the rest, so the lever before
+// it is never the part a bounded detail cuts off.
+func largestClause(snapshot *Snapshot, platformVolume *kitchenv1alpha1.PlatformVolumeStatus, room int) string {
+	volume := snapshot.Platform.RegistryVolume
+	if platformVolume.Component != registryComponent || volume == nil || len(volume.Largest) == 0 {
+		return ""
+	}
+	const prefix = "largest repositories: "
+	names := make([]string, 0, len(volume.Largest))
+	for _, repository := range volume.Largest {
+		names = append(names, fmt.Sprintf("%s (%s)", repository.Repository, bytes(float64(repository.Bytes))))
+	}
+	listed := namesWithin(names, room-len(prefix))
+	if listed == "" {
+		return ""
+	}
+	return prefix + listed
+}
+
+// namesWithin lists as many of names as fit in room bytes, in order, and
+// counts the rest: "a, b and 3 more". It answers "" when not even one fits.
+func namesWithin(names []string, room int) string {
+	for shown := len(names); shown > 0; shown-- {
+		listed := strings.Join(names[:shown], ", ")
+		if rest := len(names) - shown; rest > 0 {
+			listed += fmt.Sprintf(" and %d more", rest)
+		}
+		if len(listed) <= room {
+			return listed
+		}
+	}
+	return ""
+}
+
+// evaluateRegistryGCFailing turns the collector's failures into one finding.
+//
+// zot collects each repository on its own and logs the outcome and nothing
+// else, so before the keeper read that log a registry whose collection failed
+// for every repository read as healthy everywhere the platform looked, while
+// it filled. The finding says which repositories, the registry's own error,
+// and what the reserve on the volume can still do about it — which decides
+// whether the registry recovers by itself or needs somebody.
+//
+// A failure for lack of space the keeper already answered — it released the
+// reserve for it, or a collection since made the room — raises nothing. The
+// platform has done what the finding would ask for, and what is left is the
+// collector's next run, which nobody can hurry; a finding nobody can act on is
+// noise, and a critical one is worse. If the room was not enough, the next
+// failure is newer than the release and raises this at once, saying the
+// reserve is spent. The screen still shows the answered failure as recovering.
+//
+// The detail is bounded, so it is built from the end: the reserve, the lever
+// and a stale keeper are never cut; the registry's error is shortened to fit,
+// and as many repositories are named as there is room for.
+func evaluateRegistryGCFailing(snapshot *Snapshot) []Finding {
+	volume := snapshot.Platform.RegistryVolume
+	if volume == nil || volume.GC == nil || !volume.GC.Enabled {
+		return nil
+	}
+	failing := volume.Unanswered()
+	if len(failing) == 0 {
+		return nil
+	}
+	noSpace := false
+	newest := failing[0].At.Time
+	names := make([]string, 0, len(failing))
+	for _, failure := range failing {
+		noSpace = noSpace || failure.NoSpace
+		if failure.At.After(newest) {
+			newest = failure.At.Time
+		}
+		names = append(names, failure.Repository)
+	}
+	claim := registryClaim(snapshot)
+
+	tail := sentence(
+		reserveClause(volume.Reserve, noSpace, claim, snapshot.Now),
+		registryGCLever(snapshot, volume.Reserve, noSpace, claim),
+		keeperStaleClause(volume, snapshot.Now),
+	)
+	headline := fmt.Sprintf("the latest collection failed for %s", plural(len(failing), "repository", "repositories"))
+	ago := " " + duration(snapshot.Now.Sub(newest)) + " ago"
+	cause := registryNoSpace
+	if !noSpace {
+		cause = volume.GC.LastError
+		if cause == "" || strings.Contains(cause, registryNoSpace) {
+			cause = "the registry gave no reason"
+		}
+	}
+	// What is left once the tail, the headline's fixed words and a short
+	// list of names are placed goes to the registry's own error.
+	room := MaxDetailLength - len(tail) - len("; ") - len(headline) - len(ago) - len(": ")
+	const minimumList = 40
+	if limit := room - minimumList - len(" ()"); len(cause) > limit {
+		cause = truncateTo(cause, max(limit, 24))
+	}
+	if listed := namesWithin(names, room-len(cause)-len(" ()")); listed != "" {
+		headline += " (" + listed + ")"
+	}
+	headline += ago + ": " + cause
+
+	scope := Scope{Kind: ScopePlatform, Name: registryComponent}
+	return []Finding{fire(SignalRegistryGCFailing, SeverityCritical, scope, snapshot.Now,
+		"the registry's garbage collector is failing",
+		sentence(headline, tail),
+		EvidencePlatformStorage)}
+}
+
+// truncateTo shortens text to at most limit bytes, ellipsis included, without
+// cutting a rune in half.
+func truncateTo(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit - len("…")
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…"
+}
+
+// registryClaim is the registry's volume claim, or "" where it has none —
+// `registry.persistence.enabled=false`, a volume that is the pod's own.
+func registryClaim(snapshot *Snapshot) string {
+	for i := range snapshot.Platform.Volumes {
+		platformVolume := &snapshot.Platform.Volumes[i]
+		if platformVolume.Component == registryComponent && len(platformVolume.Claims) > 0 {
+			return platformVolume.Claims[0]
+		}
+	}
+	return ""
+}
+
+// registryNoSpace is ENOSPC's text, which is how a collection that failed for
+// lack of room is told from one that failed for anything else.
+const registryNoSpace = "no space left on device"
+
+// reserveClause says what the reserve has already done. It is only asked
+// about failures the keeper has not answered, so a released reserve here is
+// one the collection failed again after.
+func reserveClause(reserve *kitchenv1alpha1.RegistryReserveStatus, noSpace bool, claim string, now time.Time) string {
+	if reserve == nil {
+		return ""
+	}
+	if !noSpace {
+		return "this is not a lack of space"
+	}
+	switch reserve.State {
+	case kitchenv1alpha1.RegistryReserveReleased:
+		clause := "it failed again after the reserve was released"
+		if reserve.ReleasedAt != nil {
+			clause += " " + duration(now.Sub(reserve.ReleasedAt.Time)) + " ago"
+		}
+		return clause + ", so the reserve is spent"
+	case kitchenv1alpha1.RegistryReserveHeld:
+		if reserve.Error != "" {
+			return "its reserve is held and could not be released: " + truncateTo(reserve.Error, 80)
+		}
+		return "its reserve is still held, and is released as soon as the keeper reads this"
+	case kitchenv1alpha1.RegistryReserveWaiting:
+		return "its volume has never had room for the reserve"
+	case kitchenv1alpha1.RegistryReserveOff:
+		if claim == "" {
+			return "it keeps no reserve: its volume is the pod's own, not a persistent one"
+		}
+		return "it keeps no reserve (registry.reserve.size is 0)"
+	}
+	return ""
+}
+
+// registryGCLever is what to do. Out of space with the reserve spent, the
+// lever that works now is room: keeping fewer releases untags more, but
+// untagging frees nothing until the collector can run.
+func registryGCLever(
+	snapshot *Snapshot, reserve *kitchenv1alpha1.RegistryReserveStatus, noSpace bool, claim string,
+) string {
+	if !noSpace {
+		return "the registry's log has the rest of the error"
+	}
+	if reserve != nil && reserve.State == kitchenv1alpha1.RegistryReserveHeld && reserve.Error == "" {
+		return ""
+	}
+	if claim == "" {
+		return "a volume that is not persistent cannot be grown: registry.persistence.enabled gives it one"
+	}
+	lever := "grow its volume on Platform → Storage"
+	for i := range snapshot.Platform.Volumes {
+		if platformVolume := &snapshot.Platform.Volumes[i]; platformVolume.Component == registryComponent {
+			lever = growClause(platformVolume, claim)
+			break
+		}
+	}
+	return lever + ", then keep fewer releases"
+}
+
+// keeperStaleClause owns up to reading an old report. Why the keeper did not
+// answer is on the screen; the finding only has room to say that it did not.
+func keeperStaleClause(volume *kitchenv1alpha1.RegistryVolumeStatus, now time.Time) string {
+	if volume.Error == "" {
+		return ""
+	}
+	if volume.ObservedAt == nil {
+		return "the keeper has not answered yet"
+	}
+	return fmt.Sprintf("the keeper has not answered for %s, so this may be out of date",
+		duration(now.Sub(volume.ObservedAt.Time)))
 }
 
 // growClause names the lever every platform volume has, unless its storage

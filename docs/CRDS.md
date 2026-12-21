@@ -342,6 +342,29 @@ status:
       - { project: shop, release: shop-rel-0c1d2e3f4a5b, image: "registry.apps.example.com/shop:0c1d2e3f4a5b@sha256:...",
           environments: [shop-production] }    # also release.image-missing on that environment
     message: "31 repositories: 96 tags kept, 412 removed"
+  registryVolume:                       # what the keeper beside the registry last reported; the operator asks it every minute
+    observedAt: "2026-12-20T12:05:00Z"  # when it last answered; `error` says why it did not, beside this answer
+    reserve:                            # space held back so a full volume can still collect its garbage
+      state: Released                   # Held | Released | Waiting (never had room) | Off (size 0, or no persistent volume)
+      size: 1073741824                  # registry.reserve.size, in bytes
+      floor: 134217728                  # headroom: put back once floor + size are free; at least 16Mi
+      reason: "the registry's garbage collector failed for lack of space: ..."   # the only thing that releases it
+      releasedAt: "2026-12-20T12:01:00Z"
+      createdAt: "2026-12-19T08:00:00Z"
+    gc:                                 # the collector, as zot's own log reports it
+      enabled: true                     # false: registry.retention.enabled=false, no collector at all
+      lastSuccess: "2026-12-20T11:01:30Z"
+      lastFailure: "2026-12-20T12:00:58Z"
+      lastError: "...: no space left on device"
+      failing:                          # latest collection failed, until each succeeds again
+        - { repository: shop, at: "2026-12-20T12:00:58Z", noSpace: true }   # no later than releasedAt (or createdAt,
+                                        # while Held): answered,
+                                        # so registry.gc-failing stays quiet until a later failure
+    largest:                            # measured on disk every ten minutes; what platform.volume-filling names;
+                                        # a layer shared by several repositories counts in each
+      - { repository: shop, bytes: 9663676416 }
+      - { repository: shop/worker, bytes: 2147483648 }
+    largestMeasuredAt: "2026-12-20T12:00:00Z"
   objectStore:
     endpoint: http://kitchen-objectstore.kitchen-system.svc.cluster.local:9000
     connection: kitchen-objectstore     # the Connection the operator seeded, once

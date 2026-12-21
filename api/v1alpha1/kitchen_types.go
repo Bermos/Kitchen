@@ -1565,6 +1565,184 @@ type RegistryMissingImage struct {
 	Environments []string `json:"environments,omitempty"`
 }
 
+// RegistryVolumeStatus is what the registry's volume keeper — the sidecar in
+// the registry's pod — last reported: the reserve it holds on the volume, how
+// the registry's garbage collector is faring, and which repositories take the
+// most room.
+//
+// It is a status field of its own for the reason RegistryPruneStatus is: the
+// Kitchen reconciler rewrites the registry's status whole on every reconcile,
+// and this has a writer of its own that polls the keeper on an interval.
+type RegistryVolumeStatus struct {
+	// ObservedAt is when the keeper last answered, and every field below is
+	// that answer's.
+	// +optional
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
+
+	// Error is why the latest read of the keeper failed, empty when it
+	// succeeded. The last answer stays in place meanwhile, so a collector
+	// that was failing does not read as recovered because nobody could ask.
+	// +optional
+	Error string `json:"error,omitempty"`
+
+	// Reserve is the space the keeper holds back on the registry's volume so
+	// that a volume full to the last byte can still collect its garbage.
+	// +optional
+	Reserve *RegistryReserveStatus `json:"reserve,omitempty"`
+
+	// GC is the registry's garbage collector, as its own log reports it.
+	// +optional
+	GC *RegistryGCStatus `json:"gc,omitempty"`
+
+	// Largest are the repositories taking the most room on the volume,
+	// largest first, as the keeper last measured them.
+	// +optional
+	// +kubebuilder:validation:MaxItems=10
+	// +listType=atomic
+	Largest []RegistryRepositoryUsage `json:"largest,omitempty"`
+
+	// LargestMeasuredAt is when Largest was measured. The keeper walks the
+	// volume less often than it is asked.
+	// +optional
+	LargestMeasuredAt *metav1.Time `json:"largestMeasuredAt,omitempty"`
+}
+
+// RegistryReserveState is where the reserve stands.
+// +kubebuilder:validation:Enum=Held;Released;Waiting;Off
+type RegistryReserveState string
+
+const (
+	// RegistryReserveHeld is a reserve in place, ready to be released.
+	RegistryReserveHeld RegistryReserveState = "Held"
+	// RegistryReserveReleased is a reserve the keeper deleted because the
+	// collector failed for lack of space (or something else deleted), and
+	// has not been able to put back since.
+	RegistryReserveReleased RegistryReserveState = "Released"
+	// RegistryReserveWaiting is a reserve never yet created, because the
+	// volume has never had room for it above the floor.
+	RegistryReserveWaiting RegistryReserveState = "Waiting"
+	// RegistryReserveOff is an installation that keeps no reserve.
+	RegistryReserveOff RegistryReserveState = "Off"
+)
+
+// RegistryReserveStatus is the reserve on the registry's volume.
+type RegistryReserveStatus struct {
+	// State is Held, Released, Waiting or Off.
+	State RegistryReserveState `json:"state"`
+
+	// Size is how many bytes the reserve holds when it is held; zero when
+	// the installation keeps none.
+	// +optional
+	Size int64 `json:"size,omitempty"`
+
+	// Floor is the headroom the keeper leaves free when it puts the reserve
+	// back: it recreates it once Floor plus Size are free. It never releases
+	// the reserve for free space alone — only when the collector fails for
+	// lack of it, so that the collector is what gets the room.
+	// +optional
+	Floor int64 `json:"floor,omitempty"`
+
+	// Reason says why the reserve is in its state: what released it, or
+	// what it is waiting for.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+
+	// ReleasedAt is when the reserve was last released, and CreatedAt when it
+	// was last put in place.
+	// +optional
+	ReleasedAt *metav1.Time `json:"releasedAt,omitempty"`
+	// +optional
+	CreatedAt *metav1.Time `json:"createdAt,omitempty"`
+
+	// Error is the last failure to create or delete the reserve file.
+	// +optional
+	Error string `json:"error,omitempty"`
+}
+
+// RegistryGCStatus is the registry's garbage collector, as its log reports
+// it. zot collects each repository on its own, so it can be succeeding for
+// some and failing for others.
+type RegistryGCStatus struct {
+	// Enabled is false where the registry runs no collector at all
+	// (`registry.retention.enabled=false`).
+	Enabled bool `json:"enabled"`
+
+	// LastSuccess is the last time a repository's collection completed.
+	// +optional
+	LastSuccess *metav1.Time `json:"lastSuccess,omitempty"`
+
+	// LastFailure is the last time a repository's collection failed, and
+	// LastError the registry's own error for it.
+	// +optional
+	LastFailure *metav1.Time `json:"lastFailure,omitempty"`
+	// +optional
+	LastError string `json:"lastError,omitempty"`
+
+	// Failing are the repositories whose latest collection failed. A
+	// repository leaves the list when its next collection succeeds.
+	// +optional
+	// +kubebuilder:validation:MaxItems=20
+	// +listType=atomic
+	Failing []RegistryGCFailure `json:"failing,omitempty"`
+}
+
+// Answered says the keeper already did what it can about a failure: it
+// failed for lack of space no later than the reserve was last released, or —
+// while the reserve is held — last put back, so the room it lacked has been
+// given since: released for it, or freed by a collection that succeeded after
+// it. What is left is the collector's next run over that repository; a
+// failure after the release is not answered, because the reserve has nothing
+// more to give. CreatedAt counts only while the reserve is held, so that a
+// creation time that is wrong — a clock ahead — cannot silence a reserve that
+// has since been spent.
+func (s *RegistryVolumeStatus) Answered(failure RegistryGCFailure) bool {
+	if s == nil || s.Reserve == nil || !failure.NoSpace {
+		return false
+	}
+	if at := s.Reserve.ReleasedAt; at != nil && !failure.At.After(at.Time) {
+		return true
+	}
+	if at := s.Reserve.CreatedAt; at != nil && s.Reserve.State == RegistryReserveHeld && !failure.At.After(at.Time) {
+		return true
+	}
+	return false
+}
+
+// Unanswered is the failing repositories the keeper has not already answered.
+func (s *RegistryVolumeStatus) Unanswered() []RegistryGCFailure {
+	if s == nil || s.GC == nil {
+		return nil
+	}
+	var failing []RegistryGCFailure
+	for _, failure := range s.GC.Failing {
+		if !s.Answered(failure) {
+			failing = append(failing, failure)
+		}
+	}
+	return failing
+}
+
+// RegistryGCFailure is one repository whose latest collection failed.
+type RegistryGCFailure struct {
+	Repository string `json:"repository"`
+	// At is when it failed, in the registry's own log.
+	At metav1.Time `json:"at"`
+	// NoSpace says it failed for lack of space: the failure the keeper
+	// releases the reserve for. One no later than the reserve's last release
+	// or creation was already answered by it.
+	// +optional
+	NoSpace bool `json:"noSpace,omitempty"`
+}
+
+// RegistryRepositoryUsage is how much room one repository takes.
+type RegistryRepositoryUsage struct {
+	Repository string `json:"repository"`
+	// Bytes is every file under the repository's directory: its layers, its
+	// manifests and its unfinished uploads. A layer two repositories share
+	// is counted in both.
+	Bytes int64 `json:"bytes"`
+}
+
 // ObjectStoreStatus records what the operator did about the bundled object
 // store, on the same seed-once terms as ImageRegistryStatus: Connection is
 // written when the operator seeds it and read forever after as "this has
@@ -1631,6 +1809,13 @@ type KitchenStatus struct {
 	// reference an image the registry no longer has.
 	// +optional
 	RegistryPrune *RegistryPruneStatus `json:"registryPrune,omitempty"`
+
+	// RegistryVolume is what the keeper beside the bundled registry last
+	// reported about its volume: the reserve that lets a full volume collect
+	// its garbage, whether that collection is failing, and which
+	// repositories take the most room.
+	// +optional
+	RegistryVolume *RegistryVolumeStatus `json:"registryVolume,omitempty"`
 
 	// ObjectStore reports the bundled object store: where it is reached, and
 	// the Connection the operator seeded to point at it.

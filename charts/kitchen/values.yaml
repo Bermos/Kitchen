@@ -1561,6 +1561,36 @@ registry:
     # nothing references.
     gcInterval: 1h
     gcDelay: 2h
+  # Headroom only the platform can spend. zot's collector needs free space to
+  # delete anything — it rewrites a repository's index through a temporary
+  # file on the same volume — so a volume full to the last byte cannot be
+  # collected, and stays full. The keeper beside the registry holds a file of
+  # this size on the volume, deletes it when — and only when — the collector
+  # fails for lack of room, so that it is the collector that gets the space
+  # rather than the next push, and puts it back once `floor` plus `size` are
+  # free again.
+  reserve:
+    # -- The reserve's size, as a Kubernetes quantity. `0` keeps none. It
+    # comes out of the volume: a 20Gi volume with the default reserve holds
+    # 19Gi of images. Ignored without `persistence.enabled`, where the volume
+    # is the node's disk.
+    size: 1Gi
+    # -- Headroom left free when the reserve is put back: it is recreated
+    # once `floor` plus `size` are free, so the volume is never left with
+    # nothing to write a push or an index with. At least 16Mi, whatever is
+    # set here. It does not release the reserve; only the collector does.
+    floor: 128Mi
+  # The keeper: a sidecar in the registry's pod, run from the operator's image.
+  # It holds the reserve, passes zot's log through to its own output while
+  # reading the collector's outcome from it, and measures which repositories
+  # take the room; the operator records all three on the Kitchen object.
+  keeper:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
   resources:
     requests:
       cpu: 50m
@@ -1582,7 +1612,10 @@ registry:
     capabilities:
       drop:
         - ALL
-  # -- Log level of the registry: debug | info | warn | error.
+  # -- Log level of the registry: debug | info | warn | error. Above `info`
+  # is refused while `reserve.size` is not 0: zot logs a collection that
+  # succeeded at info, and the keeper reads the log to know the collector is
+  # working again.
   logLevel: info
   # -- Extra environment variables for the registry container.
   extraEnv: []
