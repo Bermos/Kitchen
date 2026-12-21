@@ -20,7 +20,13 @@ RUN npm run build
 # the target's architecture — CGO is off, so the Go toolchain cross-compiles
 # from GOARCH alone, and the arm64 image can be built on a host with no arm64
 # emulation installed at all.
-FROM --platform=$BUILDPLATFORM docker.io/golang:1.26 AS builder
+#
+# The tag is the `toolchain` line in go.mod, to the patch release, and moves
+# with it. The official image sets GOTOOLCHAIN=local, so that line is not
+# enforced in here: a bare `golang:1.26` compiled the shipped binaries with
+# whichever patch release the tag pointed at that day, which is not the one the
+# Makefile, CI and govulncheck check the tree against.
+FROM --platform=$BUILDPLATFORM docker.io/golang:1.26.12 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 # The release being built, stamped into both binaries so the dashboard can show
