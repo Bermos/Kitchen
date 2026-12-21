@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.47.0](https://github.com/Bermos/Kitchen/compare/v0.46.0...v0.47.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **previews:** auto-pause is on by default. Within ten minutes of the upgrade the operator's first sweep pauses every existing preview with no deploy for a week: its workloads go to zero, and its Release stops being kept by retention, so it is pruned on the project's next retention pass if it is past the count, together with whatever the platform reclaims for a pruned Release. Resuming such a preview then rebuilds its pull request's head. Set `kitchen.previews.pauseAfter: 0s` for the upgrade to postpone it; see "Upgrading to previews that pause themselves" in the chart README.
+* **registry:** registry.retention.keepTags and keepPushedWithin are removed and an override of either is ignored; delay and gcInterval drop from 24h to 1h. The first pass after the upgrade removes every tag in the bundled registry that no Release or unfinished build needs — images of pruned Releases and failed builds, caches nothing reads, their attestations, and any tag shaped like a commit (7-40 hex characters) whoever pushed it. How much the registry keeps now follows kitchen.builds.releaseRetention. The chart README's "Upgrading to a registry the platform prunes" says what to check first.
+
+### Features
+
+* **previews:** pause a preview nobody is pushing to, and stop it pinning its release ([9fcb3de](https://github.com/Bermos/Kitchen/commit/9fcb3de7b95f645741abdaab4428893ac194c5bc))
+* **registry:** keep exactly what releases and builds need, and prune the rest ([ad0d1bb](https://github.com/Bermos/Kitchen/commit/ad0d1bb89ac94dcd745c530ffcd1b4c4f6f69e5b)), closes [#655](https://github.com/Bermos/Kitchen/issues/655) [#650](https://github.com/Bermos/Kitchen/issues/650)
+
 ## [0.46.0](https://github.com/Bermos/Kitchen/compare/v0.45.0...v0.46.0) (2026-12-02)
 
 
