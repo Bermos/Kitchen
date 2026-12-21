@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.48.0](https://github.com/Bermos/Kitchen/compare/v0.47.0...v0.48.0) (2026-12-21)
+
+
+### Features
+
+* **registry:** keep a reserve on the registry's volume so a full one can still collect garbage ([#665](https://github.com/Bermos/Kitchen/issues/665)) ([42e1297](https://github.com/Bermos/Kitchen/commit/42e129703bef94f81ba81d44bdac4b03366ea530)), closes [#650](https://github.com/Bermos/Kitchen/issues/650)
+
+
+### Bug fixes
+
+* **builds:** deploy a rebuilt commit as built now, with today's settings ([#663](https://github.com/Bermos/Kitchen/issues/663)) ([db377b5](https://github.com/Bermos/Kitchen/commit/db377b5702bd9ff5fca723326d71ef04982f61b2)), closes [#660](https://github.com/Bermos/Kitchen/issues/660)
+* **deps:** move to Go 1.26.12, x/net 0.64.0 and go-jose 4.1.6 for govulncheck ([#662](https://github.com/Bermos/Kitchen/issues/662)) ([d1ad808](https://github.com/Bermos/Kitchen/commit/d1ad808423a27f234b2005a395fbdc54b5f2c76c)), closes [#659](https://github.com/Bermos/Kitchen/issues/659)
+
 ## [0.47.0](https://github.com/Bermos/Kitchen/compare/v0.46.0...v0.47.0) (2026-12-20)
 
 
