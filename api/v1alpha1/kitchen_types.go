@@ -1529,8 +1529,10 @@ type RegistryPruneStatus struct {
 	// longer has. An environment running one of them keeps working only
 	// while its nodes still hold the image; the next pod scheduled anywhere
 	// else cannot start. Deploying a newer commit, or rolling back to a
-	// Release whose image is still there, recovers it — rebuilding the same
-	// commit does not, because a commit's Release is reused.
+	// Release whose image is still there, recovers it. So does rebuilding the
+	// commit, for the environment that build deploys to — its pull request's
+	// preview, or the project's first target, directly or by promotion; a
+	// later stage takes the rebuilt Release by promotion.
 	// +optional
 	// +kubebuilder:validation:MaxItems=50
 	// +listType=atomic

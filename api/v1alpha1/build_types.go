@@ -1168,6 +1168,15 @@ type BuildStatus struct {
 	// +optional
 	Preview string `json:"preview,omitempty"`
 
+	// Release names the Release this build is deployed as: the one it cut,
+	// or the one of the same commit that already froze exactly these images
+	// and settings. It is not always the commit's own — a commit built again
+	// into anything else gets a Release of its own beside it — so anything
+	// routing this build's release after the fact reads it here rather than
+	// deriving it from the commit.
+	// +optional
+	Release string `json:"release,omitempty"`
+
 	// Failure is why this build failed, when it did. It is set on the
 	// transition into Failed and never cleared, because a Build is never
 	// rebuilt — a rebuild is another Build.

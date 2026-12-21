@@ -1640,6 +1640,9 @@ status:
     runtime: { port: 3000 }
     env: [{ name: NODE_ENV, value: production }]
   image: harbor.example.com/kitchen/my-shop@sha256:ab12...   # digest, never a tag
+  release: my-shop-rel-8f3a2c1d0abc     # the Release this build is deployed as: the commit's, or
+                                        # -b-<fingerprint> beside it when the commit's froze other
+                                        # images or settings
   artifact:
     repository: harbor.example.com/kitchen/my-shop
     digest: sha256:ab12...              # the identity everything downstream keys on
@@ -2020,6 +2023,18 @@ freezes what each was *built to*. Restoring a release restores both, so a
 workload added since does not appear and one whose image moved goes back to the
 image it had — never today's. It is empty for the great majority of projects,
 which ship one image and run it everywhere.
+
+A build's Release is named after its commit, `<project>-rel-<12 hex>`, so two builds
+of one commit that froze the same images and settings converge on one Release. A build
+of a commit whose Release already froze anything else — another image (a rerun, a
+production build of a commit already built for a preview, a rebuild of an image the
+registry lost) or settings changed since — cuts `<project>-rel-<12 hex>-b-<8 hex>`
+beside it and routes that, so a rebuild deploys the commit as built now with today's
+settings. The fingerprint is of the commit and everything the Release freezes except
+the build that made it; where the name would pass 63 characters the commit's hex is
+shortened to seven before the project's name gives way. The Build records which
+Release it is in `status.release`. A redeploy appends `-cfg-<8 hex>`, a fingerprint of
+everything it froze, the same way.
 
 Immutability is a CEL transition rule (`self == oldSelf`) on the CRD, not a webhook:
 the platform ships no admission webhook of its own, and the rule is stronger than one
@@ -3518,9 +3533,9 @@ already known, not a correction. `Build.PullRequestNumber()` is what everything 
 the preview routing, the source attestation, the API's `git.pullRequest` — so which
 event arrived first stops being visible. When the request is opened long enough after
 the push that the build has already finished, the operator routes that build's existing
-`Release` to a preview after the fact and records the environment in
-`status.preview`, which is also what stops a preview torn down at PR close from being
-recreated on a later reconcile.
+`Release` — the one its `status.release` names — to a preview after the fact and
+records the environment in `status.preview`, which is also what stops a preview torn
+down at PR close from being recreated on a later reconcile.
 
 **Rollback:** `Environment.spec.releaseRef` → previous Release. One field, instant,
 exact (config was snapshotted). The UI's rollback button is a one-line patch.

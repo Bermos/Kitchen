@@ -266,8 +266,8 @@ func TestHumanDuration(t *testing.T) {
 
 // A new commit routed to a paused preview resumes it through the ordinary
 // promotion path, and so does a rebuild of the very commit it was paused on —
-// which resolves to the Release name it already holds, and is what resuming a
-// preview whose Release was pruned asks for.
+// which resolves to the Release name it already holds when it froze the same
+// content, and is what resuming a preview whose Release was pruned asks for.
 func TestRoutingABuildResumesAPausedPreview(t *testing.T) {
 	project := &kitchenv1alpha1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: sweepProject, Namespace: PlatformNamespace},
@@ -300,6 +300,54 @@ func TestRoutingABuildResumesAPausedPreview(t *testing.T) {
 			}
 			if got.Spec.ReleaseRef.Name != tc.release {
 				t.Fatalf("the preview runs %s, want %s", got.Spec.ReleaseRef.Name, tc.release)
+			}
+		})
+	}
+}
+
+// A paused preview moved to a Release of the commit it was already running —
+// a rebuild into another image or today's settings (#660) — says so in the
+// feed, rather than calling it a new commit.
+func TestAResumeByRebuildSaysItWasARebuild(t *testing.T) {
+	project := &kitchenv1alpha1.Project{
+		ObjectMeta: metav1.ObjectMeta{Name: sweepProject, Namespace: PlatformNamespace},
+	}
+	for _, tc := range []struct {
+		name, runningSHA, want string
+	}{
+		{"the same commit rebuilt", "abc1234", "rebuilt the commit it was running"},
+		{"a new commit", "0ld0ld0", "deployed a new commit to it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := sweepEnv(sweepPreview, kitchenv1alpha1.EnvironmentPreview, 1, 30*day)
+			env.Spec.Paused = PauseSpec(kitchenv1alpha1.PauseStale, actorPreviewPauseSweep, sweepNow)
+			running := sweepBuild("sweepshop-bld-0", 1, time.Hour)
+			running.Spec.Git.SHA = tc.runningSHA
+			release := &kitchenv1alpha1.Release{
+				ObjectMeta: metav1.ObjectMeta{Name: env.Spec.ReleaseRef.Name, Namespace: PlatformNamespace},
+				Spec: kitchenv1alpha1.ReleaseSpec{
+					ProjectRef: kitchenv1alpha1.LocalObjectReference{Name: sweepProject},
+					BuildRef:   kitchenv1alpha1.LocalObjectReference{Name: running.Name},
+				},
+			}
+			c := fake.NewClientBuilder().WithScheme(sweepScheme(t)).
+				WithObjects(env, running, release).WithStatusSubresource(env).Build()
+			announced := &recordedEvents{}
+			r := &BuildReconciler{Client: c,
+				Activity: &activity.Recorder{Client: c, Namespace: PlatformNamespace, Sink: announced}}
+			build := sweepBuild("sweepshop-bld-1", 1, time.Minute)
+
+			if err := r.ensureEnvironment(context.Background(), PlatformNamespace, project, env.Name,
+				kitchenv1alpha1.EnvironmentPreview, env.Spec.Preview, env.Name+"-rel-b-12345678", build); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for len(announced.ofType(clickhouse.EventPreviewResumed)) == 0 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			events := announced.ofType(clickhouse.EventPreviewResumed)
+			if len(events) != 1 || !strings.Contains(events[0].Message, tc.want) {
+				t.Fatalf("want one preview.resumed entry saying %q, got %+v", tc.want, events)
 			}
 		})
 	}

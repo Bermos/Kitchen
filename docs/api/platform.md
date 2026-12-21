@@ -458,8 +458,11 @@ from it. `missing` lists images a Release references that the registry no
 longer holds, the ones an environment is running first; such an environment
 also carries `release.image-missing`, because the next pod that has to pull the
 image will fail. Deploying a newer commit, or rolling back to a release whose
-image is still there, recovers it — rebuilding the same commit does not, since
-a commit's release is reused. `lastPass` is the last pass that completed and
+image is still there, recovers it. So does rebuilding the commit
+(`POST /projects/{name}/builds`), for the environment that build deploys to —
+its pull request's preview, or the project's first target, directly or through
+a promotion where that sets requirements; a later stage takes the rebuilt
+release by promotion. `lastPass` is the last pass that completed and
 every count is its; `lastAttempt` is later, and `error` says why, exactly when
 the latest attempt failed, which removes nothing. Each pass that removes
 anything writes one audit record (`retention`, change `registry-prune`) before

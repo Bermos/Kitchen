@@ -1334,10 +1334,10 @@ back exactly what ran.
 
 A release freezes the configuration it was cut with — that is what makes the
 rollback above exact — so a corrected project setting reaches nothing that is
-already running, and it waits for the next release. When there is no next
-commit to make, there is no next release either: rebuilding an unchanged commit
-resolves to the release that commit already has, and a release cannot be
-edited.
+already running, and it waits for the next release, and a release cannot be
+edited. When there is no next commit to make, a rebuild of the one there is
+would carry the setting, at the cost of building the image again; a redeploy
+carries it without one.
 
 ```sh
 kitchen redeploy                                 # production

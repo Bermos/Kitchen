@@ -1577,8 +1577,12 @@ func (r *BuildReconciler) succeed(
 			ConfigSnapshot: snapshot,
 		},
 	}
-	if err := r.Audit.Record(ctx, audit.Transition{
-		Object:      release,
+	// A commit built before already has a Release, and it is immutable. This
+	// build reuses it when it freezes this very content — the same images and
+	// the same settings — and cuts one of its own beside it otherwise, so a
+	// rebuild always deploys the commit as built now, with today's settings
+	// (#660).
+	created := audit.Transition{
 		Kind:        audit.KindRelease,
 		Operation:   clickhouse.AuditCreate,
 		Controller:  actorBuildController,
@@ -1591,12 +1595,12 @@ func (r *BuildReconciler) succeed(
 			"commit": build.Spec.Git.SHA,
 			"image":  image,
 		},
-	}); err != nil {
+	}
+	if _, err := r.cutRelease(ctx, release, project.Name, build.Spec.Git.SHA, created,
+		func(transition audit.Transition) error { return r.Audit.Record(ctx, transition) }); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.Create(ctx, release); err != nil && !apierrors.IsAlreadyExists(err) {
-		return ctrl.Result{}, err
-	}
+	build.Status.Release = release.Name
 
 	switch pullRequest := build.PullRequestNumber(); {
 	case pullRequest != nil:
@@ -1928,11 +1932,16 @@ func (r *BuildReconciler) adoptLatePreview(ctx context.Context, build *kitchenv1
 	if !previewsEnabled(project) {
 		return nil
 	}
-	// The release is the one this build produced, named the way succeed()
-	// named it. A build that succeeded has one; a build whose release somebody
-	// deleted has nothing left to deploy and is left alone.
+	// The release is the one succeed() routed this build's images as, which
+	// it recorded — a rebuild of a commit is not always its commit's Release
+	// (#660). A build that succeeded before that was recorded had the
+	// commit's. A build whose release somebody deleted has nothing left to
+	// deploy and is left alone.
 	release := &kitchenv1alpha1.Release{}
-	name := releaseName(project.Name, build.Spec.Git.SHA)
+	name := build.Status.Release
+	if name == "" {
+		name = releaseName(project.Name, build.Spec.Git.SHA)
+	}
 	if err := r.Get(ctx, types.NamespacedName{Namespace: build.Namespace, Name: name}, release); err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -2147,7 +2156,9 @@ func (r *BuildReconciler) ensureEnvironment(
 	// pushing to the pull request again, which is exactly the thing whose
 	// absence paused it. The same holds for a rebuild of the very commit it
 	// was paused on — what resuming a preview whose Release retention took
-	// asks for — which resolves to the Release name it already holds.
+	// asks for — which resolves to the Release name it already holds when it
+	// froze the same images and settings, and to a Release of its own beside
+	// it when it did not (#660).
 	paused := env.Spec.Paused
 	if env.Spec.ReleaseRef.Name == releaseName {
 		if paused == nil {
@@ -2183,8 +2194,12 @@ func (r *BuildReconciler) ensureEnvironment(
 		return err
 	}
 	if paused != nil {
+		what := "deployed a new commit to it"
+		if r.releaseOfCommit(ctx, namespace, outgoing, build.Spec.Git.SHA) {
+			what = "rebuilt the commit it was running"
+		}
 		r.Activity.Record(ctx, PreviewResumedEvent(env, "",
-			fmt.Sprintf("%s resumed: build %s deployed a new commit to it", envName, buildName)))
+			fmt.Sprintf("%s resumed: build %s %s", envName, buildName, what)))
 	}
 	r.Activity.Record(ctx, clickhouse.Event{
 		Type:        clickhouse.EventReleasePromoted,
@@ -2197,6 +2212,21 @@ func (r *BuildReconciler) ensureEnvironment(
 		return r.Status().Update(ctx, env)
 	}
 	return nil
+}
+
+// releaseOfCommit is whether a Release was cut from a build of this commit,
+// read off the build it names. It only chooses the words of an activity
+// event, so anything it cannot read answers false.
+func (r *BuildReconciler) releaseOfCommit(ctx context.Context, namespace, name, sha string) bool {
+	release := &kitchenv1alpha1.Release{}
+	if name == "" || r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, release) != nil {
+		return false
+	}
+	built := &kitchenv1alpha1.Build{}
+	if r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: release.Spec.BuildRef.Name}, built) != nil {
+		return false
+	}
+	return built.Spec.Git.SHA != "" && built.Spec.Git.SHA == sha
 }
 
 // resumeRoutedPreview takes the pause off a preview whose build produced the

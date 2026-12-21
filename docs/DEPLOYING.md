@@ -477,10 +477,10 @@ If the target environment declares requirements of its own, the answer is a
 
 **Redeploy, when the fix is a setting rather than the code.** A release freezes
 the configuration it was built with, so correcting a project setting changes
-nothing that is already running, and rebuilding an unchanged commit resolves to
-the release that commit already has. `kitchen redeploy` is the way out: it cuts
-a new release from the commit the environment is on with the project's settings
-as they stand, and deploys it.
+nothing that is already running until a release carries it. A rebuild of the
+commit would, but it builds the image again; `kitchen redeploy` is the way out
+without one: it cuts a new release from the commit the environment is on with
+the project's settings as they stand, and deploys it.
 
 ```sh
 kitchen redeploy                                   # production
