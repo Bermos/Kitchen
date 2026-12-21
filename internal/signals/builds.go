@@ -83,9 +83,12 @@ func buildSignals() []Signal {
 		ID:      SignalReleaseImageMissing,
 		Version: 1,
 		// Developer, because the image is the project's and so is the lever:
-		// deploying a newer commit, or rolling back to a release whose image
-		// is still there. Rebuilding the same commit does not help — a
-		// commit's Release is reused, and it names the image that is gone.
+		// deploying a newer commit, rolling back to a release whose image is
+		// still there, or rebuilding the commit (#660). A rebuild is routed
+		// the way any build of it is — to its pull request's preview, or to
+		// the project's first target, through a promotion where that sets
+		// requirements — so it recovers that environment, and a later stage
+		// takes the rebuilt release by promotion.
 		Audience: AudienceDeveloper,
 		Tiers:    Tiers{Developer: TierTicket, Operator: TierTicket},
 		Summary:  "an environment runs a release whose image is no longer in the platform's registry",
@@ -143,7 +146,8 @@ func evaluateReleaseImageMissing(snapshot *Snapshot) []Finding {
 				fmt.Sprintf("%s runs release %s, and %s no longer in the platform's registry", k.environment, releases[k], what),
 				"what is running now keeps running, but the next instance that has to start — a restart, a scale-up, a node replaced — cannot pull it",
 				"deploying a newer commit, or rolling back to a release whose image is still there, recovers it; "+
-					"rebuilding the same commit does not, because it reuses this release",
+					"so does rebuilding the commit, for the environment that build deploys to — "+
+					"a later stage takes the rebuilt release by promotion",
 			),
 			environmentEvidence(k.environment, "")))
 	}

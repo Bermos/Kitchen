@@ -26,6 +26,20 @@ that has not, it falls back to the project's production branch. Builds are
 immutable, so a rebuild is always a new `Build` with a generated name
 (`shop-bld-abc123def456-xk2p9`) rather than a mutation of the old one.
 
+**A rebuild deploys the commit as built now, with today's settings.** A
+commit's release is named after it (`shop-rel-abc123def456`) and cannot be
+edited, so a rebuild that freezes anything else — a different image (a changed
+build secret, a base image that moved, an image the registry no longer holds)
+or a project setting changed since — cuts a release of its own beside it, named
+after the commit plus a fingerprint of what it freezes
+(`shop-rel-abc123def456-b-5c0ffee1`). It is routed exactly as a first build's
+release would be: to the preview of its pull request, or to the project's
+first target — directly, or through a promotion where that environment sets
+requirements. Later stages take it by promotion, as they take any release. A
+rebuild that freezes the same images and the same settings resolves to the
+release already there and moves nothing. The build's `status.release` names
+whichever it was.
+
 Answers `201` with the new build.
 
 `message` may be given alongside, and is split the way a message arriving on a

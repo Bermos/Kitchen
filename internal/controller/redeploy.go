@@ -34,9 +34,10 @@ import (
 // A Release freezes the project's configuration at the moment it was cut, and
 // that is what makes a rollback exact. The cost of it is that a setting
 // corrected afterwards reaches nothing: the runtime lands with the next
-// release, a rebuild of an unchanged commit resolves to the Release that
-// commit already has, and a Release cannot be edited — so a project could hold
-// a wrong setting, the right setting, and no path between them.
+// release, a rebuild of the commit used to resolve to the Release it already
+// had (since #660 it carries today's settings, at the cost of a build), and a
+// Release cannot be edited — so a project could hold a wrong setting, the
+// right setting, and no path between them.
 //
 // The path is a *new* Release from the same commit and the same artifacts,
 // carrying a fresh snapshot of what the project says now. Nothing here bends
@@ -141,18 +142,32 @@ func RedeployRelease(
 // one already there, so a project that corrects a setting three times ends
 // with three names of one shape rather than one name three times as long.
 func RedeployReleaseName(currentName string, spec kitchenv1alpha1.ReleaseSpec) (string, error) {
-	encoded, err := json.Marshal(spec)
+	fingerprint, err := releaseFingerprint(spec, "")
 	if err != nil {
-		return "", fmt.Errorf("fingerprinting the release: %w", err)
+		return "", err
 	}
-	sum := sha256.Sum256(encoded)
-	suffix := redeployInfix + hex.EncodeToString(sum[:redeployFingerprintLength])
+	suffix := redeployInfix + fingerprint
 
 	base := strings.TrimSuffix(currentName, previousRedeploySuffix(currentName))
 	if len(base)+len(suffix) > maxReleaseNameLength {
 		base = strings.TrimRight(base[:maxReleaseNameLength-len(suffix)], "-")
 	}
 	return base + suffix, nil
+}
+
+// releaseFingerprint is the digest of everything a Release spec freezes,
+// shortened to what a name carries, with `salt` hashed ahead of it for a
+// caller whose name has to say more than the spec does. It is the one
+// definition of "the same Release content" that a redeploy's `-cfg-` and a
+// rebuild's suffix both name; the redeploy passes no salt, which keeps every
+// name it ever gave unchanged.
+func releaseFingerprint(spec kitchenv1alpha1.ReleaseSpec, salt string) (string, error) {
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		return "", fmt.Errorf("fingerprinting the release: %w", err)
+	}
+	sum := sha256.Sum256(append([]byte(salt), encoded...))
+	return hex.EncodeToString(sum[:redeployFingerprintLength]), nil
 }
 
 // previousRedeploySuffix is the fingerprint a name already carries, or the

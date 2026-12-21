@@ -25,6 +25,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -1185,6 +1186,349 @@ var _ = Describe("Build Controller", func() {
 			Expect(entry.To.Time).NotTo(BeZero())
 		})
 
+		// Issue #660. A commit's Release is named after the commit and cannot
+		// be edited, so a second build of a commit used to push an image that
+		// nothing deployed. These seed the Release an earlier build of the same
+		// commit cut, and then let the fixture build finish into an image.
+		Describe("a commit that already has a release", func() {
+			commitRelease := releaseName(projectName, sha)
+			builtImage := wantTag + "@sha256:feedface"
+			earlierImage := wantTag + "@sha256:0dd5ea1ed"
+			productionKey := types.NamespacedName{Name: projectName + "-production", Namespace: namespace}
+			previewKey := types.NamespacedName{Name: projectName + "-pr-7", Namespace: namespace}
+
+			// builtSpec is the Release the fixture build freezes, read once
+			// its job exists: the image it is about to report, and the
+			// project's settings as they stand. A seeded Release with this
+			// content is what an earlier build of the same commit, with the
+			// same outcome and the same settings, would have cut.
+			builtSpec := func() kitchenv1alpha1.ReleaseSpec {
+				GinkgoHelper()
+				project := &kitchenv1alpha1.Project{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: projectName, Namespace: namespace}, project)).To(Succeed())
+				build := &kitchenv1alpha1.Build{}
+				Expect(k8sClient.Get(ctx, buildKey, build)).To(Succeed())
+				snapshot, err := ConfigSnapshotFor(project, build)
+				Expect(err).NotTo(HaveOccurred())
+				return kitchenv1alpha1.ReleaseSpec{
+					ProjectRef:     kitchenv1alpha1.LocalObjectReference{Name: projectName},
+					BuildRef:       kitchenv1alpha1.LocalObjectReference{Name: buildName},
+					Image:          builtImage,
+					Strategy:       build.Status.Strategy,
+					ConfigSnapshot: snapshot,
+				}
+			}
+
+			rebuiltName := func(spec kitchenv1alpha1.ReleaseSpec) string {
+				GinkgoHelper()
+				name, err := RebuiltReleaseName(projectName, sha, spec)
+				Expect(err).NotTo(HaveOccurred())
+				return name
+			}
+
+			seedRelease := func(name, builtBy string, spec kitchenv1alpha1.ReleaseSpec) {
+				GinkgoHelper()
+				spec.BuildRef = kitchenv1alpha1.LocalObjectReference{Name: builtBy}
+				Expect(k8sClient.Create(ctx, &kitchenv1alpha1.Release{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: name, Namespace: namespace,
+						Labels: map[string]string{labelProject: projectName},
+					},
+					Spec: spec,
+				})).To(Succeed())
+			}
+
+			withImage := func(spec kitchenv1alpha1.ReleaseSpec, image string) kitchenv1alpha1.ReleaseSpec {
+				spec.Image = image
+				return spec
+			}
+
+			seedEnvironment := func(key types.NamespacedName, release string, preview bool) {
+				GinkgoHelper()
+				env := &kitchenv1alpha1.Environment{
+					ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: namespace},
+					Spec: kitchenv1alpha1.EnvironmentSpec{
+						ProjectRef: kitchenv1alpha1.LocalObjectReference{Name: projectName},
+						Type:       kitchenv1alpha1.EnvironmentProduction,
+						ReleaseRef: kitchenv1alpha1.ReleaseReference{Name: release},
+					},
+				}
+				if preview {
+					env.Spec.Type = kitchenv1alpha1.EnvironmentPreview
+					env.Spec.Preview = &kitchenv1alpha1.PreviewInfo{PullRequest: 7, Branch: "feat/checkout"}
+				}
+				Expect(k8sClient.Create(ctx, env)).To(Succeed())
+			}
+
+			releaseOn := func(key types.NamespacedName) string {
+				GinkgoHelper()
+				env := &kitchenv1alpha1.Environment{}
+				Expect(k8sClient.Get(ctx, key, env)).To(Succeed())
+				return env.Spec.ReleaseRef.Name
+			}
+
+			// projectReleases is every Release of the project, by name: the
+			// whole list, so that "no new release" is an assertion about
+			// everything there is rather than about one name's absence.
+			projectReleases := func() []string {
+				GinkgoHelper()
+				list := &kitchenv1alpha1.ReleaseList{}
+				Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+				names := []string{}
+				for i := range list.Items {
+					if list.Items[i].Spec.ProjectRef.Name == projectName {
+						names = append(names, list.Items[i].Name)
+					}
+				}
+				sort.Strings(names)
+				return names
+			}
+
+			sorted := func(names ...string) []string {
+				sort.Strings(names)
+				return names
+			}
+
+			// buildStarts runs the build to its job and answers what it will
+			// freeze; buildFinishes lets the job report the image.
+			buildStarts := func() kitchenv1alpha1.ReleaseSpec {
+				GinkgoHelper()
+				reconcileOnce()
+				return builtSpec()
+			}
+			buildFinishes := func() {
+				GinkgoHelper()
+				completeJob()
+				createBuildPod(`{"containerimage.digest":"sha256:feedface"}`)
+				reconcileOnce()
+			}
+
+			BeforeEach(func() {
+				// Every Release of the project goes, whoever cut it: a
+				// rebuilt one left behind is a Release the next spec's build
+				// would find and reuse.
+				DeferCleanup(func() {
+					list := &kitchenv1alpha1.ReleaseList{}
+					Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+					for i := range list.Items {
+						if list.Items[i].Spec.ProjectRef.Name == projectName {
+							Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &list.Items[i]))).To(Succeed())
+						}
+					}
+					Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &kitchenv1alpha1.Environment{
+						ObjectMeta: metav1.ObjectMeta{Name: previewKey.Name, Namespace: namespace},
+					}))).To(Succeed())
+				})
+			})
+
+			It("moves the environment to a release of its own when the rebuild pushed a different image", func() {
+				spec := buildStarts()
+				rebuilt := rebuiltName(spec)
+				seedRelease(commitRelease, "bldshop-bld-earlier", withImage(spec, earlierImage))
+				seedEnvironment(productionKey, commitRelease, false)
+
+				buildFinishes()
+
+				Expect(projectReleases()).To(Equal(sorted(commitRelease, rebuilt)))
+				Expect(releaseOn(productionKey)).To(Equal(rebuilt))
+
+				release := &kitchenv1alpha1.Release{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rebuilt, Namespace: namespace}, release)).To(Succeed())
+				Expect(release.Spec.Image).To(Equal(builtImage))
+				Expect(release.Spec.BuildRef.Name).To(Equal(buildName),
+					"the evidence a gate reads is the build that pushed this image")
+
+				earlier := &kitchenv1alpha1.Release{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: commitRelease, Namespace: namespace}, earlier)).To(Succeed())
+				Expect(earlier.Spec.Image).To(Equal(earlierImage), "the earlier release still says what it deployed")
+
+				build := &kitchenv1alpha1.Build{}
+				Expect(k8sClient.Get(ctx, buildKey, build)).To(Succeed())
+				Expect(build.Status.Release).To(Equal(rebuilt))
+			})
+
+			It("cuts no release when the rebuild froze the same image and the same settings", func() {
+				spec := buildStarts()
+				seedRelease(commitRelease, "bldshop-bld-earlier", spec)
+				seedEnvironment(productionKey, commitRelease, false)
+
+				buildFinishes()
+
+				Expect(projectReleases()).To(Equal([]string{commitRelease}))
+				Expect(releaseOn(productionKey)).To(Equal(commitRelease))
+				env := &kitchenv1alpha1.Environment{}
+				Expect(k8sClient.Get(ctx, productionKey, env)).To(Succeed())
+				Expect(env.Status.History).To(BeEmpty(), "nothing moved, so nothing is recorded as having moved")
+
+				build := &kitchenv1alpha1.Build{}
+				Expect(k8sClient.Get(ctx, buildKey, build)).To(Succeed())
+				Expect(build.Status.Release).To(Equal(commitRelease))
+			})
+
+			It("deploys today's settings when the rebuild pushed the same image after a setting changed", func() {
+				// The commit's release froze the project as it was; the
+				// project has moved on since, and this build freezes it as it
+				// is now.
+				spec := buildStarts()
+				earlier := spec
+				earlier.ConfigSnapshot = *spec.ConfigSnapshot.DeepCopy()
+				earlier.ConfigSnapshot.Env = []kitchenv1alpha1.EnvVar{{Name: "PUBLIC_API", Value: "https://api-v1.example.com"}}
+				rebuilt := rebuiltName(spec)
+				Expect(rebuilt).NotTo(Equal(rebuiltName(earlier)), "the settings are part of what a rebuilt release is named after")
+				seedRelease(commitRelease, "bldshop-bld-earlier", earlier)
+				seedEnvironment(productionKey, commitRelease, false)
+
+				buildFinishes()
+
+				Expect(projectReleases()).To(Equal(sorted(commitRelease, rebuilt)))
+				Expect(releaseOn(productionKey)).To(Equal(rebuilt))
+				release := &kitchenv1alpha1.Release{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rebuilt, Namespace: namespace}, release)).To(Succeed())
+				Expect(release.Spec.Image).To(Equal(builtImage), "the image is the same; the settings are what moved")
+				Expect(release.Spec.ConfigSnapshot.Env).To(ContainElement(
+					kitchenv1alpha1.EnvVar{Name: "PUBLIC_API", Value: "https://api.example.com"}))
+			})
+
+			It("never sends a redeployed environment back to the commit's older settings", func() {
+				// The commit's release froze the settings as they were; a
+				// redeploy since cut a -cfg- release of the same image with
+				// today's, and the environment runs that. Rebuilding the
+				// commit into the same image deploys today's settings again —
+				// as a -b- release of the same content as the redeploy's,
+				// whose fingerprint is taken differently by design — and does
+				// not route the commit's release with the old ones.
+				spec := buildStarts()
+				earlier := spec
+				earlier.ConfigSnapshot = *spec.ConfigSnapshot.DeepCopy()
+				earlier.ConfigSnapshot.Env = []kitchenv1alpha1.EnvVar{{Name: "PUBLIC_API", Value: "https://api-v1.example.com"}}
+				seedRelease(commitRelease, "bldshop-bld-earlier", earlier)
+				redeployed, err := RedeployReleaseName(commitRelease, rebuildContent(spec))
+				Expect(err).NotTo(HaveOccurred())
+				seedRelease(redeployed, "bldshop-bld-earlier", spec)
+				seedEnvironment(productionKey, redeployed, false)
+				rebuilt := rebuiltName(spec)
+
+				buildFinishes()
+
+				Expect(releaseOn(productionKey)).To(Equal(rebuilt))
+				Expect(projectReleases()).To(Equal(sorted(commitRelease, redeployed, rebuilt)))
+				release := &kitchenv1alpha1.Release{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rebuilt, Namespace: namespace}, release)).To(Succeed())
+				Expect(release.Spec.ConfigSnapshot.Env).To(ContainElement(
+					kitchenv1alpha1.EnvVar{Name: "PUBLIC_API", Value: "https://api.example.com"}))
+			})
+
+			It("reuses a release an earlier rebuild already cut for the same content", func() {
+				spec := buildStarts()
+				rebuilt := rebuiltName(spec)
+				seedRelease(commitRelease, "bldshop-bld-earlier", withImage(spec, earlierImage))
+				seedRelease(rebuilt, "bldshop-bld-rebuilt", spec)
+				seedEnvironment(productionKey, rebuilt, false)
+
+				buildFinishes()
+
+				Expect(projectReleases()).To(Equal(sorted(commitRelease, rebuilt)))
+				Expect(releaseOn(productionKey)).To(Equal(rebuilt))
+			})
+
+			It("reuses a rebuilt release once retention has taken the commit's own", func() {
+				spec := buildStarts()
+				rebuilt := rebuiltName(spec)
+				seedRelease(rebuilt, "bldshop-bld-rebuilt", spec)
+				seedEnvironment(productionKey, rebuilt, false)
+
+				buildFinishes()
+
+				Expect(projectReleases()).To(Equal([]string{rebuilt}),
+					"a commit's name taken afresh would be a second release of the same content")
+				Expect(releaseOn(productionKey)).To(Equal(rebuilt))
+			})
+
+			It("compares against the commit's release even when the cache has not seen it yet", func() {
+				// Two builds of one commit finishing back to back: the first
+				// one's Release is in the API server and not yet in the
+				// cache. The cache never sees it here, and the direct read
+				// misses it once as well — a create racing the other build's
+				// — so the create finds the name taken and the decision has to
+				// be taken again against what is there.
+				reconciler.Client = &hidingClient{Client: k8sClient, release: commitRelease}
+				reconciler.APIReader = &hidingReader{Reader: k8sClient, release: commitRelease, misses: 1}
+
+				spec := buildStarts()
+				rebuilt := rebuiltName(spec)
+				seedRelease(commitRelease, "bldshop-bld-earlier", withImage(spec, earlierImage))
+				seedEnvironment(productionKey, commitRelease, false)
+
+				buildFinishes()
+
+				Expect(releaseOn(productionKey)).To(Equal(rebuilt),
+					"a release whose content was never compared must not be routed")
+				Expect(projectReleases()).To(Equal(sorted(commitRelease, rebuilt)))
+				build := &kitchenv1alpha1.Build{}
+				Expect(k8sClient.Get(ctx, buildKey, build)).To(Succeed())
+				Expect(build.Status.Release).To(Equal(rebuilt))
+			})
+
+			It("moves production off a preview's release of the same commit when it built a different image", func() {
+				// The pull request's build cut the commit's release; merging it
+				// fast-forward builds the same commit on the production branch.
+				spec := buildStarts()
+				rebuilt := rebuiltName(spec)
+				seedRelease(commitRelease, "bldshop-bld-preview", withImage(spec, earlierImage))
+				seedEnvironment(previewKey, commitRelease, true)
+
+				buildFinishes()
+
+				Expect(projectReleases()).To(Equal(sorted(commitRelease, rebuilt)))
+				Expect(releaseOn(productionKey)).To(Equal(rebuilt))
+				Expect(releaseOn(previewKey)).To(Equal(commitRelease), "a production build does not touch the preview")
+			})
+
+			It("asks a gated environment to promote the rebuilt release, and does not move it", func() {
+				spec := buildStarts()
+				rebuilt := rebuiltName(spec)
+				seedRelease(commitRelease, "bldshop-bld-earlier", withImage(spec, earlierImage))
+				env := &kitchenv1alpha1.Environment{
+					ObjectMeta: metav1.ObjectMeta{Name: productionKey.Name, Namespace: namespace},
+					Spec: kitchenv1alpha1.EnvironmentSpec{
+						ProjectRef: kitchenv1alpha1.LocalObjectReference{Name: projectName},
+						Type:       kitchenv1alpha1.EnvironmentProduction,
+						ReleaseRef: kitchenv1alpha1.ReleaseReference{Name: commitRelease},
+						Requirements: &kitchenv1alpha1.EnvironmentRequirements{
+							BundleDigest: "sha256:" + strings.Repeat("ab", 32),
+						},
+					},
+				}
+				Expect(k8sClient.Create(ctx, env)).To(Succeed())
+				wantPromotion := automaticPromotionName(projectName, rebuilt, productionKey.Name)
+				DeferCleanup(func() {
+					Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &kitchenv1alpha1.Promotion{
+						ObjectMeta: metav1.ObjectMeta{Name: wantPromotion, Namespace: namespace},
+					}))).To(Succeed())
+				})
+
+				buildFinishes()
+
+				Expect(releaseOn(productionKey)).To(Equal(commitRelease),
+					"a gated environment is moved by its promotion, never by the build")
+				promotion := &kitchenv1alpha1.Promotion{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: wantPromotion, Namespace: namespace}, promotion)).To(Succeed())
+				Expect(promotion.Spec.ReleaseRef.Name).To(Equal(rebuilt))
+			})
+
+			It("deploys a preview's release to production when the production build froze the same content", func() {
+				spec := buildStarts()
+				seedRelease(commitRelease, "bldshop-bld-preview", spec)
+				seedEnvironment(previewKey, commitRelease, true)
+
+				buildFinishes()
+
+				Expect(projectReleases()).To(Equal([]string{commitRelease}))
+				Expect(releaseOn(productionKey)).To(Equal(commitRelease))
+				Expect(releaseOn(previewKey)).To(Equal(commitRelease))
+			})
+		})
+
 		It("routes a production build through a promotion when the target declares requirements", func() {
 			// Production has set a bar: the build must not move it directly.
 			env := &kitchenv1alpha1.Environment{
@@ -1454,6 +1798,42 @@ var _ = Describe("Build Controller", func() {
 				Expect(env.Spec.ReleaseRef.Name).To(Equal(releaseName(projectName, sha)))
 				Expect(k8sClient.Get(ctx, buildKey, build)).To(Succeed())
 				Expect(build.Status.Preview).To(Equal(previewKey.Name))
+			})
+
+			It("previews the release a rebuild cut, not the commit's, when the request arrives late", func() {
+				// An earlier build of this commit cut the commit's release
+				// with another image (#660): this build's release is the one
+				// it recorded, and the commit's name would preview the old one.
+				reconcileOnce()
+				commitRelease := releaseName(projectName, sha)
+				Expect(k8sClient.Create(ctx, &kitchenv1alpha1.Release{
+					ObjectMeta: metav1.ObjectMeta{Name: commitRelease, Namespace: namespace},
+					Spec: kitchenv1alpha1.ReleaseSpec{
+						ProjectRef: kitchenv1alpha1.LocalObjectReference{Name: projectName},
+						BuildRef:   kitchenv1alpha1.LocalObjectReference{Name: "bldshop-bld-earlier"},
+						Image:      wantTag + "@sha256:0dd5ea1ed",
+					},
+				})).To(Succeed())
+
+				completeJob()
+				createBuildPod(`{"containerimage.digest":"sha256:feedface"}`)
+				reconcileOnce()
+				build := &kitchenv1alpha1.Build{}
+				Expect(k8sClient.Get(ctx, buildKey, build)).To(Succeed())
+				rebuilt := build.Status.Release
+				Expect(rebuilt).To(HavePrefix(commitRelease + rebuildInfix))
+				DeferCleanup(func() {
+					Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, &kitchenv1alpha1.Release{
+						ObjectMeta: metav1.ObjectMeta{Name: rebuilt, Namespace: namespace},
+					}))).To(Succeed())
+				})
+
+				recordPullRequest(10)
+				reconcileOnce()
+
+				env := &kitchenv1alpha1.Environment{}
+				Expect(k8sClient.Get(ctx, previewKey, env)).To(Succeed())
+				Expect(env.Spec.ReleaseRef.Name).To(Equal(rebuilt))
 			})
 
 			It("does not bring the preview back once the request closes", func() {
@@ -2776,4 +3156,34 @@ func TestDockerfilePodKeepsTheRootlessExemptions(t *testing.T) {
 	if sc.SeccompProfile.Type != corev1.SeccompProfileTypeUnconfined {
 		t.Errorf("seccomp profile is %q, want %q", sc.SeccompProfile.Type, corev1.SeccompProfileTypeUnconfined)
 	}
+}
+
+// hidingClient is a cache that has not seen one Release yet: every read of it
+// answers NotFound, while the API server holds it.
+type hidingClient struct {
+	client.Client
+	release string
+}
+
+func (c *hidingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*kitchenv1alpha1.Release); ok && key.Name == c.release {
+		return apierrors.NewNotFound(kitchenv1alpha1.GroupVersion.WithResource("releases").GroupResource(), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// hidingReader misses one Release for its first `misses` reads, the way a
+// direct read does that lands just before another build creates it.
+type hidingReader struct {
+	client.Reader
+	release string
+	misses  int
+}
+
+func (r *hidingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*kitchenv1alpha1.Release); ok && key.Name == r.release && r.misses > 0 {
+		r.misses--
+		return apierrors.NewNotFound(kitchenv1alpha1.GroupVersion.WithResource("releases").GroupResource(), key.Name)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
 }

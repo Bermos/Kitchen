@@ -1470,6 +1470,8 @@ spec:
                 type: string
               preview:
                 type: string
+              release:
+                type: string
               source:
                 properties:
                   approvers:

@@ -73,8 +73,9 @@ import (
 // That is why protection is a write, and why it is done for every image that is
 // needed rather than only for one whose tag has already gone. A commit built
 // twice moves its tag to the second build's digest, while the Release cut from
-// the first build — Releases are per commit, and reused — still names the
-// first; if the first was pushed more than `delay` ago, the collector takes it
+// the first build — still kept, beside the one the second build cut, until
+// retention takes it — names the first; if the first was pushed more than
+// `delay` ago, the collector takes it
 // before a pass could notice it untagged. So every needed digest gets a tag of
 // its own, `kitchen-keep-<hex>`, the first time a pass sees it, and keeps it
 // until nothing needs the digest. A Release's image is protected within one

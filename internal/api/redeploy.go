@@ -33,8 +33,9 @@ import (
 // (#392).
 //
 // A corrected setting used to have nowhere to go. The runtime lands with the
-// next release; a rebuild of an unchanged commit resolves to the Release that
-// commit already has; and a Release is immutable, which is exactly what makes
+// next release; a rebuild of an unchanged commit resolved to the Release that
+// commit already had (until #660; it now carries today's settings, at the cost
+// of a build); and a Release is immutable, which is exactly what makes
 // a rollback exact and what closed the last door. So a project could hold a
 // wrong setting, the right setting, and no path between them — and the
 // recovery was two `kubectl delete`s, which is the one thing this platform

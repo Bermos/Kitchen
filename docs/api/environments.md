@@ -156,10 +156,9 @@ automatic ones):
 A `Release` freezes the project's configuration at the moment it was cut, which
 is what makes a rollback exact — and it means a setting corrected afterwards
 reaches nothing that is already running. Until there is a next release there is
-no next snapshot, and there are three ways that leaves a project stuck with a
-setting it has already fixed: a rebuild of an unchanged commit resolves to the
-`Release` that commit already has, a `Release` cannot be edited, and there may
-be no commit to make.
+no next snapshot: a `Release` cannot be edited, there may be no commit to make,
+and a rebuild of the commit — which does carry today's settings — builds the
+image again to do it.
 
 So there is a route that makes one:
 

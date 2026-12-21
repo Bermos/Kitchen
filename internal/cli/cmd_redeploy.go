@@ -55,9 +55,9 @@ the project's configuration as it stands now, and deploy it.
 
 A release is an immutable snapshot of an image and the settings it was built
 with, which is what makes a rollback exact — and what makes a corrected setting
-reach nothing that is already running. Rebuilding the commit does not help: the
-same commit resolves to the release it already has. This is the way to apply a
-setting without a commit to carry it.
+reach nothing that is already running. Rebuilding the commit would carry it too,
+but builds the image again; this is the way to apply a setting without a commit
+to carry it and without a build.
 
 The image does not change, and neither does the commit. What changes is the
 configuration, and the release that was running is left exactly as it was, so
