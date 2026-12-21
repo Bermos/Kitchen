@@ -3840,8 +3840,19 @@ jobs:
           }
           # The chart carries the new size as an annotation, which is mutable,
           # and leaves the claim template exactly as it found it, which is not.
-          asked=$(kubectl -n kitchen-system get sts kitchen-clickhouse \
-            -o jsonpath='{.metadata.annotations.kitchen\.bermos\.dev/storage-size}')
+          # Read in a loop: the operator answers the annotation by deleting the
+          # StatefulSet (orphaning its pods) and creating the replacement from
+          # its stash, so a read that lands between the two is a NotFound that
+          # says nothing about the upgrade. The stash carries the annotation,
+          # so whichever object the read finds holds the answer.
+          asked=
+          for _ in $(seq 1 30); do
+            if asked=$(kubectl -n kitchen-system get sts kitchen-clickhouse \
+              -o jsonpath='{.metadata.annotations.kitchen\.bermos\.dev/storage-size}' 2>/dev/null); then
+              break
+            fi
+            sleep 2
+          done
           [ "${asked}" = 80Gi ] || {
             echo "::error::the upgrade did not carry the new size (annotation '${asked}')"
             exit 1
