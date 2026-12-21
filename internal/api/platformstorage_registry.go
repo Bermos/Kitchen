@@ -20,6 +20,7 @@ import (
 	"context"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	kitchenv1alpha1 "github.com/Bermos/Kitchen/api/v1alpha1"
@@ -59,6 +60,61 @@ type registryPruneView struct {
 	// holds; one an environment runs is `release.image-missing`.
 	Missing []kitchenv1alpha1.RegistryMissingImage `json:"missing,omitempty"`
 	Message string                                 `json:"message,omitempty"`
+
+	// Volume is what the keeper beside the registry last reported about its
+	// volume: the reserve, the garbage collector, the largest repositories.
+	// Absent until the operator has read it once.
+	Volume *registryVolumeView `json:"volume,omitempty"`
+}
+
+// registryVolumeView is `status.registryVolume`, for the screen. Pruning
+// decides what the registry keeps; this is whether the registry is managing
+// to throw the rest away, and who is taking the room.
+type registryVolumeView struct {
+	// ObservedAt is when the keeper last answered; Error why it did not, the
+	// last time it was asked. Everything below is its last answer.
+	ObservedAt *time.Time `json:"observedAt,omitempty"`
+	Error      string     `json:"error,omitempty"`
+
+	Reserve *registryReserveView `json:"reserve,omitempty"`
+	GC      *registryGCView      `json:"gc,omitempty"`
+
+	// Largest are the repositories taking the most room, largest first.
+	Largest           []kitchenv1alpha1.RegistryRepositoryUsage `json:"largest,omitempty"`
+	LargestMeasuredAt *time.Time                                `json:"largestMeasuredAt,omitempty"`
+}
+
+// registryReserveView is the reserve: Held, Released, Waiting or Off.
+type registryReserveView struct {
+	State      kitchenv1alpha1.RegistryReserveState `json:"state"`
+	Size       int64                                `json:"size"`
+	Floor      int64                                `json:"floor"`
+	Reason     string                               `json:"reason,omitempty"`
+	ReleasedAt *time.Time                           `json:"releasedAt,omitempty"`
+	CreatedAt  *time.Time                           `json:"createdAt,omitempty"`
+	Error      string                               `json:"error,omitempty"`
+}
+
+// registryGCView is the garbage collector. Failing are the repositories whose
+// latest collection failed; `registry.gc-failing` raises on the ones that are
+// not answered.
+type registryGCView struct {
+	Enabled     bool                    `json:"enabled"`
+	LastSuccess *time.Time              `json:"lastSuccess,omitempty"`
+	LastFailure *time.Time              `json:"lastFailure,omitempty"`
+	LastError   string                  `json:"lastError,omitempty"`
+	Failing     []registryGCFailureView `json:"failing,omitempty"`
+}
+
+// registryGCFailureView is one failing repository. Answered is a failure for
+// lack of space the keeper already released the reserve for (or that a
+// collection after it made room for): it waits for the collector's next run,
+// and `registry.gc-failing` does not raise on it.
+type registryGCFailureView struct {
+	Repository string    `json:"repository"`
+	At         time.Time `json:"at"`
+	NoSpace    bool      `json:"noSpace,omitempty"`
+	Answered   bool      `json:"answered,omitempty"`
 }
 
 // registryPrune reads the pass off the singleton. Nil where the platform runs
@@ -89,5 +145,45 @@ func (s *Server) registryPrune(ctx context.Context) *registryPruneView {
 		view.Protected, view.Unmanaged = status.Protected, status.Unmanaged
 		view.Skipped, view.Missing, view.Message = status.Skipped, status.Missing, status.Message
 	}
+	view.Volume = registryVolume(kitchen.Status.RegistryVolume)
 	return view
+}
+
+func registryVolume(status *kitchenv1alpha1.RegistryVolumeStatus) *registryVolumeView {
+	if status == nil {
+		return nil
+	}
+	view := &registryVolumeView{
+		ObservedAt: utcTime(status.ObservedAt), Error: status.Error,
+		Largest: status.Largest, LargestMeasuredAt: utcTime(status.LargestMeasuredAt),
+	}
+	if reserve := status.Reserve; reserve != nil {
+		view.Reserve = &registryReserveView{
+			State: reserve.State, Size: reserve.Size, Floor: reserve.Floor, Reason: reserve.Reason,
+			ReleasedAt: utcTime(reserve.ReleasedAt), CreatedAt: utcTime(reserve.CreatedAt), Error: reserve.Error,
+		}
+	}
+	if gc := status.GC; gc != nil {
+		view.GC = &registryGCView{
+			Enabled: gc.Enabled, LastSuccess: utcTime(gc.LastSuccess), LastFailure: utcTime(gc.LastFailure),
+			LastError: gc.LastError,
+		}
+		for _, failure := range gc.Failing {
+			view.GC.Failing = append(view.GC.Failing, registryGCFailureView{
+				Repository: failure.Repository, At: failure.At.UTC(), NoSpace: failure.NoSpace,
+				Answered: status.Answered(failure),
+			})
+		}
+	}
+	return view
+}
+
+// utcTime is a status timestamp as the API serves one: UTC, and absent when
+// it is.
+func utcTime(t *metav1.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	utc := t.UTC()
+	return &utc
 }

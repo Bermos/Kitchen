@@ -48,6 +48,11 @@ to OCI media types when an attestation asks it to. Without `docker2s2` every
 build fails at its last step — after the image is built and every layer
 uploaded — with `MANIFEST_INVALID`, which is a red build over a registry that
 looks healthy.
+
+`log.output` is a file rather than stdout because the registry's volume keeper
+reads it: the collector's outcome, and why it failed, is in zot's log and
+nowhere else. The keeper passes every line through to its own output, so the
+pod's log is unchanged — it is the keeper container's.
 */}}
 apiVersion: v1
 kind: ConfigMap
@@ -95,7 +100,8 @@ data:
         "compat": ["docker2s2"]
       },
       "log": {
-        "level": {{ .Values.registry.logLevel | quote }}
+        "level": {{ .Values.registry.logLevel | quote }},
+        "output": "/var/log/zot/zot.log"
       }
     }
 {{- end }}

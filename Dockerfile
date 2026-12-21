@@ -109,6 +109,14 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -ldflags "-X github.com/Bermos/Kitchen/internal/version.Version=${VERSION}" \
     -o volume-init cmd/volumeinit/main.go
+# The registry's volume keeper, a sidecar in the registry's pod: it holds the
+# reserve that lets a full volume still collect its garbage, and tells the
+# operator how the collector is faring. Same reasoning again — the report it
+# answers and the operator that reads it share one schema, and no new image is
+# one fewer thing to pin and to scan.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
+    go build -ldflags "-X github.com/Bermos/Kitchen/internal/version.Version=${VERSION}" \
+    -o registry-keeper cmd/registrykeeper/main.go
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
@@ -121,6 +129,7 @@ COPY --from=builder /workspace/gate .
 COPY --from=builder /workspace/qualitygate .
 COPY --from=builder /workspace/rescan .
 COPY --from=builder /workspace/volume-init .
+COPY --from=builder /workspace/registry-keeper .
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]

@@ -223,6 +223,12 @@ type PlatformFacts struct {
 	MissingImages    []kitchenv1alpha1.RegistryMissingImage
 	RegistryPrunedAt *time.Time
 
+	// RegistryVolume is what the keeper beside the bundled registry last
+	// reported — the reserve, the collector's outcomes, the largest
+	// repositories — as `status.registryVolume` records it. Nil on an
+	// installation with no bundled registry, or before the first report.
+	RegistryVolume *kitchenv1alpha1.RegistryVolumeStatus
+
 	// RetentionDays is the longest telemetry retention in force, which is
 	// what the store's disk usage should be read against.
 	//

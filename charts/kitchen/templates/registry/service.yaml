@@ -21,6 +21,13 @@ spec:
       port: {{ int .Values.registry.service.port }}
       targetPort: http
       protocol: TCP
+    # The volume keeper's report, for the operator. Not published: the
+    # registry's route names the port above, and the platform namespace's
+    # network policies admit this one from the platform's own pods alone.
+    - name: keeper
+      port: 5001
+      targetPort: keeper
+      protocol: TCP
 ---
 # Governing service for the StatefulSet: stable per-pod DNS.
 apiVersion: v1

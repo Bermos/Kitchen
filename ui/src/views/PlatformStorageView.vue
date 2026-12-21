@@ -63,6 +63,24 @@ const registryTrouble = computed(
       (registry.value.missing?.length ?? 0) > 0 ||
       (registry.value.skipped?.length ?? 0) > 0),
 );
+// What the keeper beside the registry last said about its volume: whether
+// the garbage collector is managing to throw away what the pass removed, and
+// the reserve that lets it do so on a full volume.
+const registryVolume = computed(() => registry.value?.volume);
+// A failure the keeper already answered — it released the reserve for it —
+// is recovering rather than failing: the collector's next run has the room.
+const collectorFailing = computed(() => (registryVolume.value?.gc?.failing ?? []).filter((f) => !f.answered));
+const collectorRecovering = computed(() => (registryVolume.value?.gc?.failing ?? []).filter((f) => f.answered));
+const reserveTone = computed(() => {
+  switch (registryVolume.value?.reserve?.state) {
+    case "Held":
+      return "success" as const;
+    case "Released":
+      return "warning" as const;
+    default:
+      return "neutral" as const;
+  }
+});
 
 /** What the store's bar says in place of a fill it has not got. An external
  * store is a disk the platform does not own and has no business judging; a
@@ -481,6 +499,104 @@ function highlighted(volume: { namespace: string; name: string }): boolean {
           </template>
           <p v-else-if="registry.enabled && !registry.error" class="text-xs text-muted">
             The registry has not been pruned since the platform started.
+          </p>
+        </div>
+      </div>
+
+      <div v-if="registryVolume">
+        <h2 class="text-sm font-medium text-highlighted mb-2">Whether the registry can clean up</h2>
+        <div
+          class="rounded-md border px-4 py-3 space-y-2"
+          :class="collectorFailing.length ? 'border-error/40 bg-error/5' : 'border-default'"
+        >
+          <p v-if="registryVolume.error" class="text-xs text-warning flex items-start gap-2">
+            <StatusDot tone="warning" class="mt-1" />
+            <span>
+              The keeper beside the registry did not answer, so this is what it said
+              <template v-if="registryVolume.observedAt">{{ timeAgo(registryVolume.observedAt) }}</template>
+              <template v-else>before</template>: {{ registryVolume.error }}
+            </span>
+          </p>
+          <template v-if="registryVolume.gc">
+            <p v-if="!registryVolume.gc.enabled" class="text-xs text-warning flex items-center gap-2">
+              <StatusDot tone="warning" />
+              <span>The garbage collector is off, so nothing the pass removes is ever reclaimed.</span>
+            </p>
+            <template v-else-if="collectorFailing.length || collectorRecovering.length">
+              <p v-if="collectorFailing.length" class="text-xs text-error flex items-start gap-2">
+                <StatusDot tone="error" class="mt-1" />
+                <span>
+                  The garbage collector failed for
+                  <span class="font-mono">{{ collectorFailing.map((f) => f.repository).join(", ") }}</span>, so what
+                  was removed from them still takes room: {{ registryVolume.gc.lastError }}
+                </span>
+              </p>
+              <p v-if="collectorRecovering.length" class="text-xs text-warning flex items-start gap-2">
+                <StatusDot tone="warning" class="mt-1" />
+                <span>
+                  Recovering: the garbage collector ran out of room for
+                  <span class="font-mono">{{ collectorRecovering.map((f) => f.repository).join(", ") }}</span>
+                  {{ timeAgo(collectorRecovering[0].at) }}, and the reserve was released for it, so its next run has
+                  the space.
+                </span>
+              </p>
+            </template>
+            <p v-else-if="registryVolume.gc.lastSuccess" class="text-xs text-muted flex items-center gap-2">
+              <StatusDot tone="success" />
+              <span>The garbage collector last completed {{ timeAgo(registryVolume.gc.lastSuccess) }}.</span>
+            </p>
+            <p v-else class="text-xs text-muted flex items-center gap-2">
+              <StatusDot tone="neutral" />
+              <span>The garbage collector has not finished a run since the registry started.</span>
+            </p>
+          </template>
+          <p v-if="registryVolume.reserve" class="text-xs flex items-start gap-2"
+            :class="reserveTone === 'warning' ? 'text-warning' : 'text-muted'">
+            <StatusDot :tone="reserveTone" class="mt-1" />
+            <span v-if="registryVolume.reserve.state === 'Held'">
+              A reserve of <span class="font-mono">{{ formatBytes(registryVolume.reserve.size) }}</span> is held on the
+              volume, and released the moment the garbage collector runs out of room — not before, so that it is the
+              collector that gets the space and not the next push.
+            </span>
+            <span v-else-if="registryVolume.reserve.state === 'Released'">
+              The reserve was released<template v-if="registryVolume.reserve.releasedAt">
+                {{ timeAgo(registryVolume.reserve.releasedAt) }}</template
+              >: {{ registryVolume.reserve.reason }}. It is put back once
+              <span class="font-mono">{{
+                formatBytes(registryVolume.reserve.size + registryVolume.reserve.floor)
+              }}</span>
+              are free.
+            </span>
+            <span v-else-if="registryVolume.reserve.state === 'Waiting'">
+              No reserve yet: {{ registryVolume.reserve.reason }}.
+            </span>
+            <span v-else>
+              No reserve is kept on the registry's volume — {{ registryVolume.reserve.reason }} — so a volume that
+              fills completely cannot collect its garbage by itself.
+            </span>
+          </p>
+          <p v-if="registryVolume.reserve?.error" class="text-xs text-warning pl-3.5">
+            {{ registryVolume.reserve.error }}
+          </p>
+          <div v-if="registryVolume.largest?.length" class="text-xs space-y-1 pt-1">
+            <p class="text-muted">
+              Largest repositories<template v-if="registryVolume.largestMeasuredAt">
+                — measured {{ timeAgo(registryVolume.largestMeasuredAt) }}</template
+              >:
+            </p>
+            <ul class="space-y-0.5">
+              <li v-for="repository in registryVolume.largest" :key="repository.repository" class="pl-3.5 flex gap-3">
+                <span class="font-mono text-toned w-20 shrink-0 text-right">{{ formatBytes(repository.bytes) }}</span>
+                <span class="font-mono">{{ repository.repository }}</span>
+              </li>
+            </ul>
+          </div>
+          <p class="text-[11px] text-dimmed">
+            Removing a tag frees nothing by itself: the registry's garbage collector reclaims the space, and it needs a
+            little free space to do so. The reserve is what it gets when there is none. A repository's size counts what
+            is tagged, what waits to be collected and what never finished uploading, and a layer several repositories
+            share is counted in each of them, so the sizes can add up to more than the volume holds; a large layer that
+            changes on every build is the usual reason one is big.
           </p>
         </div>
       </div>

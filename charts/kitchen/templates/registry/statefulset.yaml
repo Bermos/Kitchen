@@ -38,6 +38,11 @@ spec:
         # then too, and is generated once and kept, so it needs no checksum
         # of its own.
         checksum/config: {{ include (print $.Template.BasePath "/registry/configmap.yaml") . | sha256sum }}
+        # zot writes its log to a file the keeper passes through to its own
+        # output (zot can write to a file or to stdout, not both, and the
+        # keeper needs to read it), so the keeper's container is where the
+        # registry's log is.
+        kubectl.kubernetes.io/default-container: keeper
         {{- with .Values.registry.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -106,6 +111,51 @@ spec:
             # The root filesystem is read-only; blob uploads land here first.
             - name: tmp
               mountPath: /tmp
+            - name: log
+              mountPath: /var/log/zot
+        # The registry's volume keeper (#650), from the operator's own image:
+        # it holds the reserve that lets a full volume still collect its
+        # garbage, passes zot's log through while reading the collector's
+        # outcome from it, and measures which repositories take the room. It
+        # holds no credential; the operator asks it on its port, which is
+        # not the published one.
+        - name: keeper
+          image: {{ include "kitchen.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /registry-keeper
+          args:
+            - --root=/var/lib/registry
+            - --reserve={{ include "kitchen.registryReserveSize" . }}
+            - --floor={{ dig "reserve" "floor" "128Mi" .Values.registry }}
+            {{- if not .Values.registry.persistence.enabled }}
+            - --ephemeral
+            {{- end }}
+            - --log=/var/log/zot/zot.log
+            - --gc-interval={{ if .Values.registry.retention.enabled }}{{ .Values.registry.retention.gcInterval }}{{ else }}0s{{ end }}
+          ports:
+            - name: keeper
+              containerPort: 5001
+              protocol: TCP
+          # No readiness probe on purpose: a keeper that is not ready must
+          # not take the registry out of its Service.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: keeper
+            periodSeconds: 20
+          securityContext:
+            {{- toYaml .Values.registry.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml (dig "keeper" "resources" (dict) .Values.registry) | nindent 12 }}
+          volumeMounts:
+            # The same volume zot stores on: the reserve has to be on the
+            # filesystem the collector writes to, or releasing it frees
+            # nothing the collector can use.
+            - name: data
+              mountPath: /var/lib/registry
+            - name: log
+              mountPath: /var/log/zot
       volumes:
         - name: config
           configMap:
@@ -118,6 +168,10 @@ spec:
                 path: token.crt
         - name: tmp
           emptyDir: {}
+        # zot's log, which the keeper truncates once it has read it.
+        - name: log
+          emptyDir:
+            sizeLimit: 64Mi
         {{- if not .Values.registry.persistence.enabled }}
         - name: data
           emptyDir: {}

@@ -1182,8 +1182,75 @@ Either way the platform watches the volume too: the `platform.volume-filling`
 signal puts it on the problems list as a warning from 76.5% used and as
 critical from 85% — earlier than other volumes are judged, because a push
 needs room for every layer at once and pushes have been seen failing with
-`ENOSPC` at a reading of 85% — and the volume can be grown from Platform →
-Storage without a `helm upgrade`.
+`ENOSPC` at a reading of 85% — names the largest repositories on it, and the
+volume can be grown from Platform → Storage without a `helm upgrade`.
+
+### When the volume fills
+
+Untagging an image frees nothing by itself: zot's garbage collector reclaims
+the space, and the collector needs free space to do it. It rewrites every
+repository's index through a temporary file under `<repository>/.uploads/` on
+the same volume, on every run, so on a volume with no bytes left the
+collection of every repository fails with `no space left on device` — and a
+registry that is full because nothing was collected cannot collect anything.
+The scratch space cannot move to another volume, because the rename that puts
+the index in place only works within one filesystem.
+
+So the registry's pod runs a second container beside zot, the **registry
+keeper**, from the operator's own image. It holds a **reserve** on the
+registry's volume — a file of `registry.reserve.size` (1Gi) that zot never
+looks at — and deletes it when, and only when, the collector fails for lack of
+room. That happens in the middle of a collection, so it is the collector that
+gets the space: the rest of that sweep, and the failed repository at the next,
+reclaim what the prune pass untagged. Releasing it earlier, as free space ran
+low, would hand it to the pushes filling the volume and leave the collector
+nothing when it next ran. Once `registry.reserve.floor` (128Mi, at least 16Mi)
+and the reserve both fit again, the keeper puts the reserve back, so the
+volume keeps the floor's headroom. The space comes out of the volume: a 20Gi
+volume holds 19Gi of images.
+
+The keeper also reads the collector's outcome, which zot reports in its log and
+nowhere else. zot writes that log to a file the two containers share, and the
+keeper passes every line through to its own output — so the registry's log is
+the **keeper** container's, which the pod names as its default:
+`kubectl logs kitchen-registry-0` still shows it. A collection that succeeded is
+logged at `info`, which is why `registry.logLevel` above `info` is refused
+while the reserve is on: the keeper would never see the collector recover. The
+keeper keeps how far it has read beside the log, and the reserve's history —
+when it was last released and why, when it was last put back — so a restarted
+keeper neither passes the old lines through again nor acts on them, and still
+knows that the failure it reads again was one it released the reserve for. And it measures how much
+room each repository takes on disk — tagged images, images waiting to be
+collected, uploads that never finished — every ten minutes; a layer several
+repositories share counts in each of them.
+
+The operator asks the keeper every minute, on port 5001 of the registry's
+Service (not published: the registry's route names its own port, and the
+platform namespace admits the keeper's port from the platform's own pods
+alone), and records the answer on the Kitchen singleton as
+`status.registryVolume`. Platform → Storage draws it under "Whether the
+registry can clean up"; the `registry.gc-failing` signal raises a critical
+finding while a repository's latest collection failed and the keeper has not
+already answered it — a failure for lack of space the reserve was released
+for waits for the collector's next run, and is drawn as recovering — saying
+whether the reserve is already spent, in which case only room helps: grow the
+volume, then keep fewer releases. It clears when each repository's next
+collection succeeds. The keeper holds no Kubernetes
+credential: the registry's pod is published on the internet, and the operator
+reads the keeper rather than handing it a token to write with.
+
+`registry.reserve.size=0` keeps no reserve; the keeper still reports the
+collector and the largest repositories. Without `registry.persistence.enabled`
+the registry's volume is the pod's own scratch space on the node's disk, and
+no reserve is kept on it.
+
+The keeper is built so that it cannot take the registry down with it: it has
+no readiness probe, so a keeper that is not ready leaves the registry in its
+Service, and it does not exit on anything it can retry — a log it cannot read,
+a volume it cannot measure, a reserve it cannot create — so it is not
+restarted over and over beside a registry that is fine. The price is that a
+keeper stuck that way keeps answering; the operator records its last answer
+with the error beside it.
 
 ### Why it is told to accept Docker media types
 
@@ -2271,6 +2338,36 @@ keeps, once and on purpose:
 `registry.retention.enabled=false` on the upgrade postpones all of it: the
 pass removes nothing and zot's collector is off, until it is turned back on.
 
+### Upgrading to a registry that keeps a reserve
+
+The upgrade that adds the registry keeper (#650) changes the registry's pod and
+its volume:
+
+- **The registry's volume gives up `registry.reserve.size` (1Gi) to the
+  reserve**, as soon as it has room for it and `registry.reserve.floor`. A
+  volume already fuller than that gets no reserve until it has room — it is
+  never created at the cost of the floor — and Platform → Storage says it is
+  waiting. Set `registry.reserve.size=0` to keep none, or grow the volume by
+  the same amount first.
+- **The registry's pod has a second container, `keeper`, and zot's log is its
+  output.** zot writes its log to a file the keeper passes through, so
+  `kubectl logs kitchen-registry-0` (and anything that reads the `registry`
+  container's log by name) finds the registry's log under `-c keeper`.
+- **The registry rolls once**, because its configuration changed (`log.output`).
+- **The registry's Service publishes a second port, 5001**, for the operator.
+  `registry.service.port=5001` is refused for that reason.
+- **`registry.logLevel` above `info` is refused** while the reserve is on; see
+  [When the volume fills](#when-the-volume-fills).
+- **Rolling back past this release leaves the reserve on the volume.** A
+  `helm rollback` to a revision without the keeper removes the container, not
+  the 1Gi `.kitchen-reserve` file it wrote at the root of the registry's
+  storage, and nothing will ever release it. Before rolling back, upgrade once
+  with `registry.reserve.size=0` and wait for Platform → Storage to say the
+  reserve is off — the keeper deletes the file on start — then roll back. If
+  the rollback already happened, upgrade to this release again with
+  `registry.reserve.size=0`, and roll back from there. Neither image in the
+  pod has a shell or `rm`, so the keeper is the way the file goes.
+
 ### Upgrading to previews that pause themselves
 
 This release pauses a preview nothing has been deployed to for
@@ -2611,8 +2708,11 @@ kubectl delete namespace kitchen-system
 | `registry.retention.enabled` | `true` | Prune what no Release or build needs, and reclaim the disk. Off renders `spec.registry.prune: false`, turns zot's collector off, and the registry grows without bound. |
 | `registry.retention.delay` | `1h` | How long a manifest nothing tags is left before zot deletes it — and so how long a superseded build cache occupies the disk. |
 | `registry.retention.gcInterval` / `.gcDelay` | `1h` / `2h` | How often the collector runs, and how long a fresh blob is left alone. |
+| `registry.reserve.size` | `1Gi` | Space the registry keeper holds back on the registry's volume, released so that a full volume can still collect its garbage. `0` keeps none; ignored without `persistence.enabled`. See [When the volume fills](#when-the-volume-fills). |
+| `registry.reserve.floor` | `128Mi` | Headroom left free when the reserve is put back: it is recreated once `floor` plus `size` are free. At least 16Mi. Only the collector failing for lack of space releases the reserve. |
+| `registry.keeper.resources` | 10m/32Mi → 128Mi | The keeper: a sidecar in the registry's pod, from the operator's image. |
 | `registry.resources` | 50m/128Mi → 1Gi | |
-| `registry.logLevel` | `info` | |
+| `registry.logLevel` | `info` | `debug`, `info`, `warn` or `error`. Above `info` is refused while `registry.reserve.size` is not 0: a collection that succeeded is logged at `info`, and the keeper reads it to know the collector recovered. |
 | `objectStore.enabled` | `false` | Run the bundled object store and seed the `s3` Connection pointing at it. See [The bundled object store](#the-bundled-object-store). |
 | `objectStore.image.repository` / `.tag` | `docker.io/coollabsio/minio` / `RELEASE.2025-04-22T22-12-26Z` | A single MinIO server on one volume. A community rebuild of MinIO's own release, since MinIO no longer publishes images anonymously. |
 | `objectStore.auth.accessKeyId` | `kitchen` | The root user; mints every bucket's own credential and is never handed to an application. |
