@@ -35,7 +35,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	kitchenv1alpha1 "github.com/Bermos/Kitchen/api/v1alpha1"
 )
@@ -225,6 +227,115 @@ func TestBadSignatureRejected(t *testing.T) {
 	}
 	if len(builds.Items) != 0 {
 		t.Errorf("no build should be created for a bad signature, found %d", len(builds.Items))
+	}
+}
+
+// siblingProject is a second project on the first one's connection and
+// repository, with a webhook secret of its own.
+func siblingProject(name, secret string) []runtime.Object {
+	return []runtime.Object{
+		&kitchenv1alpha1.Project{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: kitchenv1alpha1.ProjectSpec{
+				Source: kitchenv1alpha1.ProjectSourceSpec{Git: &kitchenv1alpha1.GitSourceSpec{
+					ConnectionRef: kitchenv1alpha1.LocalObjectReference{Name: "gh"},
+					Repo:          "Acme/Shop",
+				}},
+				Registry: &kitchenv1alpha1.RegistrySpec{
+					ConnectionRef: kitchenv1alpha1.LocalObjectReference{Name: "registry"},
+				},
+			},
+		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "kitchen-webhook-" + name, Namespace: "default"},
+			Data:       map[string][]byte{"secret": []byte(secret)},
+		},
+	}
+}
+
+// Projects on one repository share one hook, and a hook holds one secret. A
+// delivery signed with it is for all of them, whichever of them wrote it, and
+// whether or not they were given the same one by hand.
+func TestAPushBuildsEveryProjectOnTheRepository(t *testing.T) {
+	body := []byte(`{"ref": "refs/heads/main", "after": "8f3a2c1d0abc", "repository": {"full_name": "acme/shop"}}`)
+
+	for name, siblingSecret := range map[string]string{
+		"secrets of their own": "the-siblings-own",
+		"a secret in common":   webhookSecret,
+		"no usable secret":     "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// One name sorts before "shop" and one after, so the verifying
+			// project is neither first nor last.
+			objs := append(siblingProject("api", siblingSecret), siblingProject("web", siblingSecret)...)
+			r, handler := newReceiver(t, objs...)
+
+			if rec := deliver(handler, "push", body, sign(body)); rec.Code != http.StatusAccepted {
+				t.Fatalf("expected 202, got %d: %s", rec.Code, rec.Body)
+			}
+
+			builds := &kitchenv1alpha1.BuildList{}
+			if err := r.Client.List(context.Background(), builds); err != nil {
+				t.Fatal(err)
+			}
+			built := map[string]bool{}
+			for _, build := range builds.Items {
+				built[build.Spec.ProjectRef.Name] = true
+			}
+			if len(builds.Items) != 3 || !built["api"] || !built["shop"] || !built["web"] {
+				t.Errorf("expected one build each for api, shop and web, got %v", built)
+			}
+
+			if rec := deliver(handler, "push", body, "sha256=deadbeef"); rec.Code != http.StatusUnauthorized {
+				t.Errorf("a signature matching no project: expected 401, got %d", rec.Code)
+			}
+		})
+	}
+}
+
+// Sharing a hook takes sharing the repository: another repository's secret
+// proves nothing about this one.
+func TestAnotherRepositorysSecretDoesNotVerify(t *testing.T) {
+	other := siblingProject("other", webhookSecret)
+	other[0].(*kitchenv1alpha1.Project).Spec.Source.Git.Repo = "acme/other"
+	own := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "kitchen-webhook-shop", Namespace: "default"},
+		Data:       map[string][]byte{"secret": []byte("not-the-other-one")},
+	}
+	r, handler := newReceiver(t, other...)
+	if err := r.Client.Update(context.Background(), own); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"ref": "refs/heads/main", "after": "8f3a2c1d0abc", "repository": {"full_name": "acme/shop"}}`)
+
+	if rec := deliver(handler, "push", body, sign(body)); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+}
+
+// A project whose build cannot be created does not cost its siblings theirs,
+// and the delivery still reads as failed so that it is redelivered.
+func TestOneProjectsFailureLeavesItsSiblingsBuilt(t *testing.T) {
+	r, handler := newReceiver(t, siblingProject("api", "the-siblings-own")...)
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if build, ok := obj.(*kitchenv1alpha1.Build); ok && build.Spec.ProjectRef.Name == "api" {
+				return fmt.Errorf("refused")
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	body := []byte(`{"ref": "refs/heads/main", "after": "8f3a2c1d0abc", "repository": {"full_name": "acme/shop"}}`)
+
+	if rec := deliver(handler, "push", body, sign(body)); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", rec.Code)
+	}
+	builds := &kitchenv1alpha1.BuildList{}
+	if err := r.Client.List(context.Background(), builds); err != nil {
+		t.Fatal(err)
+	}
+	if len(builds.Items) != 1 || builds.Items[0].Spec.ProjectRef.Name != "shop" {
+		t.Errorf("expected shop's build alone, got %d builds", len(builds.Items))
 	}
 }
 

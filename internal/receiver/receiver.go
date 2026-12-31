@@ -294,38 +294,64 @@ func (r *GitWebhookReceiver) handleGitEvent(w http.ResponseWriter, req *http.Req
 		return
 	}
 
+	if !r.verifiedForAny(ctx, projects, providerName, req.Header, body) {
+		log.Info("signature verification failed", "connection", connection, "repo", repo)
+		http.Error(w, "signature verification failed", http.StatusUnauthorized)
+		return
+	}
+
+	// One project's failure does not cost the others their build. The
+	// delivery is still answered as failed, so that the provider shows it as
+	// one to redeliver, and a redelivery creates nothing twice.
 	var created []string
-	verified := false
+	failed := false
 	for i := range projects {
 		project := &projects[i]
-		secret, err := r.webhookSecret(ctx, project)
-		if err != nil {
-			log.Error(err, "no webhook secret", "project", project.Name)
-			continue
-		}
-		if !verifySignature(providerName, req.Header, body, secret) {
-			log.Info("signature verification failed", "project", project.Name, "repo", repo)
-			continue
-		}
-		verified = true
-
 		names, err := r.dispatch(ctx, project, providerName, event, body)
 		if err != nil {
 			log.Error(err, "failed to handle event", "project", project.Name, "event", event)
-			http.Error(w, "failed to handle event", http.StatusInternalServerError)
-			return
+			failed = true
+			continue
 		}
 		created = append(created, names...)
 	}
-
-	if !verified {
-		http.Error(w, "signature verification failed", http.StatusUnauthorized)
+	if failed {
+		http.Error(w, "failed to handle event", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{"builds": created})
+}
+
+// verifiedForAny reports whether a delivery is signed with the webhook secret
+// of any of the projects it is for.
+//
+// Any rather than each, because projects on one connection and one repository
+// share one hook — its address names the connection, not the project — and a
+// hook holds one secret: that of whichever project was reconciled last.
+// Asking every project for its own meant a push built that one and silently
+// skipped the rest. What the signature proves is that the repository's
+// provider sent this, which is the same fact for all of them.
+func (r *GitWebhookReceiver) verifiedForAny(
+	ctx context.Context,
+	projects []kitchenv1alpha1.Project,
+	providerName string,
+	header http.Header,
+	body []byte,
+) bool {
+	for i := range projects {
+		secret, err := r.webhookSecret(ctx, &projects[i])
+		if err != nil {
+			logf.Log.WithName("git-webhook-receiver").Error(err, "no webhook secret", "project", projects[i].Name)
+			continue
+		}
+		if verifySignature(providerName, header, body, secret) {
+			return true
+		}
+	}
+	return false
 }
 
 // dispatch handles a verified event for one project and returns the names of
@@ -751,7 +777,7 @@ func (r *GitWebhookReceiver) projectsFor(
 	}
 	var out []kitchenv1alpha1.Project
 	for _, p := range list.Items {
-		if p.Spec.Source.GitSource().ConnectionRef.Name == connection && strings.EqualFold(p.Spec.Source.GitSource().Repo, repo) {
+		if controller.BuildsFromRepository(&p, connection, repo) {
 			out = append(out, p)
 		}
 	}
