@@ -369,6 +369,47 @@ var _ = Describe("Project Controller", func() {
 			err := k8sClient.Get(ctx, projectKey, &kitchenv1alpha1.Project{})
 			Expect(errors.IsNotFound(err)).To(BeTrue(), "project should be gone after finalization")
 		})
+
+		It("leaves a shared webhook to the project still using it, and removes it with the last", func() {
+			siblingKey := types.NamespacedName{Name: "shop-api", Namespace: namespace}
+			sibling := &kitchenv1alpha1.Project{}
+			Expect(k8sClient.Get(ctx, projectKey, sibling)).To(Succeed())
+			sibling = &kitchenv1alpha1.Project{
+				ObjectMeta: metav1.ObjectMeta{Name: siblingKey.Name, Namespace: namespace},
+				Spec:       *sibling.Spec.DeepCopy(),
+			}
+			Expect(k8sClient.Create(ctx, sibling)).To(Succeed())
+			siblingSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: "kitchen-webhook-" + siblingKey.Name, Namespace: namespace}}
+			DeferCleanup(func() {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, siblingSecret))).To(Succeed())
+			})
+			reconcileSibling := func() {
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: siblingKey})
+				ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			}
+			reconcileSibling()
+			// Last, so that the hook carries the secret of the project that
+			// is about to go.
+			reconcileOnce()
+			goingSecret := fake.spec.Secret
+
+			By("deleting the first of the two")
+			project := &kitchenv1alpha1.Project{}
+			Expect(k8sClient.Get(ctx, projectKey, project)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, project)).To(Succeed())
+			reconcileOnce()
+
+			Expect(fake.deletedID).To(BeEmpty())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(siblingSecret), siblingSecret)).To(Succeed())
+			Expect(fake.spec.Secret).To(Equal(string(siblingSecret.Data["secret"])))
+			Expect(fake.spec.Secret).NotTo(Equal(goingSecret))
+
+			By("deleting the last")
+			Expect(k8sClient.Delete(ctx, sibling)).To(Succeed())
+			reconcileSibling()
+			Expect(fake.deletedID).To(Equal("42"))
+		})
 	})
 })
 

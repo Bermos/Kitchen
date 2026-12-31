@@ -1597,9 +1597,11 @@ program writes them to the pod's termination log and the environment reports
 them, rather than leaving a workload that never becomes ready.
 
 Reconcile: ensure per-project namespace, register the git webhook via the Connection
-(signing secret generated per project), validate that the referenced Connections carry
-the required capabilities. The production Environment is created by the first
-production-branch Build — an Environment cannot exist before there is a Release to run.
+(signing secret generated per project; projects on one connection and repository share
+one hook, so a delivery signed with any of their secrets is every one's), validate that
+the referenced Connections carry the required capabilities. The production Environment
+is created by the first production-branch Build — an Environment cannot exist before
+there is a Release to run.
 
 ## `Build` (namespaced: kitchen-system)
 

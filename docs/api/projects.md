@@ -1397,11 +1397,12 @@ curl -sS -X DELETE -H "authorization: Bearer $TOKEN" \
   https://kitchen.apps.example.com/api/v1/projects/shop
 ```
 
-Answers `202`: the operator's finalizer deregisters the git webhook, tears
-down the project's environments (production included), garbage-collects its
-builds, releases, domains and claims, and removes the application namespace.
-There is no undo, which is why the dashboard makes you type the project's name
-first.
+Answers `202`: the operator's finalizer deregisters the git webhook (unless
+another project builds from the same repository through the same connection, in
+which case the hook stays for that one), tears down the project's environments
+(production included), garbage-collects its builds, releases, domains and
+claims, and removes the application namespace. There is no undo, which is why
+the dashboard makes you type the project's name first.
 
 **A project other projects bind to is refused**, with a `409` naming them:
 

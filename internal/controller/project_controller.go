@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -267,7 +268,7 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return ctrl.Result{}, nil
 }
 
-// finalize deregisters the git webhook (best effort), garbage-collects the
+// finalize releases the git webhook (best effort), garbage-collects the
 // records the platform derived from the project, and deletes the application
 // namespace with everything in it.
 func (r *ProjectReconciler) finalize(ctx context.Context, project *kitchenv1alpha1.Project) (ctrl.Result, error) {
@@ -277,10 +278,8 @@ func (r *ProjectReconciler) finalize(ctx context.Context, project *kitchenv1alph
 	}
 
 	if project.Spec.Source.HasRepository() && project.Status.WebhookID != "" {
-		if provider, err := r.resolveProvider(ctx, project, nil); err == nil {
-			if err := provider.DeleteWebhook(ctx, project.Spec.Source.GitSource().Repo, project.Status.WebhookID); err != nil {
-				log.Error(err, "failed to delete webhook, continuing", "webhookID", project.Status.WebhookID)
-			}
+		if err := r.releaseWebhook(ctx, project); err != nil {
+			log.Error(err, "failed to release webhook, continuing", "webhookID", project.Status.WebhookID)
 		}
 	}
 
@@ -531,18 +530,88 @@ func (r *ProjectReconciler) ensureWebhook(
 		return
 	}
 
-	hookURL := fmt.Sprintf("%s/webhooks/git/%s", apiExternalURL(kitchen), conn.Name)
-	id, err := provider.EnsureWebhook(ctx, project.Spec.Source.GitSource().Repo, gitprovider.WebhookSpec{
-		URL:    hookURL,
-		Secret: secret,
-		Events: []string{"push", "pull_request"},
-	})
+	hookURL := webhookURL(kitchen, conn.Name)
+	id, err := provider.EnsureWebhook(ctx, project.Spec.Source.GitSource().Repo, webhookSpec(hookURL, secret))
 	if err != nil {
 		setCond(condWebhookRegistered, metav1.ConditionFalse, "WebhookFailed", err.Error())
 		return
 	}
 	project.Status.WebhookID = id
 	setCond(condWebhookRegistered, metav1.ConditionTrue, "Registered", fmt.Sprintf("webhook %s registered at %s", id, hookURL))
+}
+
+// webhookURL is where a Connection's repositories deliver to. It names the
+// connection and not the project, so projects built from one repository
+// through one connection share a single hook, and its single secret.
+func webhookURL(kitchen *kitchenv1alpha1.Kitchen, connection string) string {
+	return fmt.Sprintf("%s/webhooks/git/%s", apiExternalURL(kitchen), connection)
+}
+
+func webhookSpec(url, secret string) gitprovider.WebhookSpec {
+	return gitprovider.WebhookSpec{URL: url, Secret: secret, Events: []string{"push", "pull_request"}}
+}
+
+// BuildsFromRepository reports whether a project is built from this
+// repository through this connection, which is what decides both whose
+// delivery a webhook's is and who shares its hook.
+func BuildsFromRepository(project *kitchenv1alpha1.Project, connection, repo string) bool {
+	source := project.Spec.Source.GitSource()
+	return project.Spec.Source.HasRepository() &&
+		source.ConnectionRef.Name == connection && strings.EqualFold(source.Repo, repo)
+}
+
+// releaseWebhook gives up a deleted project's hold on its repository's
+// webhook. The hook goes with the last project using it. While another one
+// still does, it is re-signed with that project's secret instead: the hook
+// may be carrying the secret of the project being deleted, which the receiver
+// stops accepting the moment that project is gone.
+func (r *ProjectReconciler) releaseWebhook(ctx context.Context, project *kitchenv1alpha1.Project) error {
+	source := project.Spec.Source.GitSource()
+	heir, err := r.projectSharingWebhook(ctx, project)
+	if err != nil {
+		return err
+	}
+	provider, err := r.resolveProvider(ctx, project, nil)
+	if err != nil {
+		return err
+	}
+	if heir == nil {
+		return provider.DeleteWebhook(ctx, source.Repo, project.Status.WebhookID)
+	}
+
+	kitchen := &kitchenv1alpha1.Kitchen{}
+	if err := r.Get(ctx, types.NamespacedName{Name: KitchenSingletonName}, kitchen); err != nil {
+		return err
+	}
+	secret, err := r.ensureWebhookSecret(ctx, heir)
+	if err != nil {
+		return err
+	}
+	_, err = provider.EnsureWebhook(ctx, source.Repo,
+		webhookSpec(webhookURL(kitchen, source.ConnectionRef.Name), secret))
+	return err
+}
+
+// projectSharingWebhook finds another project on this one's connection and
+// repository, or nil. One that is itself being deleted does not count, or two
+// deleted together would each leave the hook to the other.
+func (r *ProjectReconciler) projectSharingWebhook(
+	ctx context.Context,
+	project *kitchenv1alpha1.Project,
+) (*kitchenv1alpha1.Project, error) {
+	source := project.Spec.Source.GitSource()
+	projects := &kitchenv1alpha1.ProjectList{}
+	if err := r.List(ctx, projects, client.InNamespace(project.Namespace)); err != nil {
+		return nil, err
+	}
+	for i := range projects.Items {
+		other := &projects.Items[i]
+		if other.Name != project.Name && other.DeletionTimestamp.IsZero() &&
+			BuildsFromRepository(other, source.ConnectionRef.Name, source.Repo) {
+			return other, nil
+		}
+	}
+	return nil, nil
 }
 
 // resolveProvider builds the git provider for the project's source
