@@ -670,9 +670,9 @@ jobs:
             exit 1
           }
           echo "installing the CloudNativePG chart the operator pins: ${version}"
-          helm install cnpg cloudnative-pg \
-            --repo https://cloudnative-pg.github.io/charts \
-            --version "${version}" \
+          chart="$(hack/helm-pull.sh https://cloudnative-pg.github.io/charts \
+            cloudnative-pg "${version}")"
+          helm install cnpg "${chart}" \
             --namespace cnpg-system --create-namespace \
             --wait --timeout 6m
 

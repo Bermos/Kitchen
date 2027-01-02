@@ -131,6 +131,7 @@ hubble_ignores=(
   'hack/gen-helm-manifests.sh'
   'hack/gen-test-crds.sh'
   'hack/gen-ui-policy/*'
+  'hack/helm-pull.sh'
   'hack/hooks/*'
   '.github/workflows/test.yml'
   '.github/workflows/lint.yml'

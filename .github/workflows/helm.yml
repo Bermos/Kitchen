@@ -3307,12 +3307,15 @@ jobs:
           # README tells a user to run, in the order it tells them to — and it
           # doubles as the case the operator must keep its hands off: a cluster
           # that already runs KEDA is adopted, never installed over.
-          helm repo add kedacore https://kedacore.github.io/charts
-          helm repo update kedacore
-          helm install keda kedacore/keda --version "${KEDA_VERSION}" \
+          # The charts are downloaded first only so that the download can be
+          # retried; what is installed is the same.
+          keda_repo=https://kedacore.github.io/charts
+          keda="$(hack/helm-pull.sh "${keda_repo}" keda "${KEDA_VERSION}")"
+          keda_http="$(hack/helm-pull.sh "${keda_repo}" keda-add-ons-http \
+            "${KEDA_HTTP_ADDON_VERSION}")"
+          helm install keda "${keda}" \
             --namespace keda --create-namespace --wait --timeout 5m
-          helm install keda-add-ons-http kedacore/keda-add-ons-http \
-            --version "${KEDA_HTTP_ADDON_VERSION}" --namespace keda \
+          helm install keda-add-ons-http "${keda_http}" --namespace keda \
             --set interceptor.replicas.min=1 --set scaler.replicas=1 \
             --set interceptor.readinessTimeout=90s
           kubectl -n keda rollout status deploy/keda-add-ons-http-interceptor --timeout=5m || {
