@@ -150,7 +150,9 @@ func (e *External) ProvisionWith(ctx context.Context, res naming.Resource, req R
 	// what every binding this provider made before it allocated anything
 	// selected. It keeps it: moving a bound claim's keyspace would hand the
 	// application an empty one and leave its data where nothing reads it.
-	bound := res.Name != "" || res.Unqualified
+	// A stage's never was: one whose record is missing is allocated a database
+	// again, because database 0 is where production's keys are.
+	bound := res.Stage == "" && (res.Name != "" || res.Unqualified)
 	database, err := e.database(ctx, name, bound)
 	if err != nil {
 		return Instance{}, err

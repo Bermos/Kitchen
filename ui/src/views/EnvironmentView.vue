@@ -9,12 +9,14 @@ import {
   type Release,
 } from "../lib/api";
 import { exactTime, shortImage, shortSHA, timeAgo, uptime } from "../lib/format";
+import { claimProvenanceIn, claimResidencyIn } from "../lib/claims";
 import { useFreshness } from "../lib/freshness";
 import { callerFor } from "../lib/me";
 import { may } from "../lib/policy";
 import { awaitingFirstDeployment } from "../lib/project";
 import { blockedPromotionFor } from "../lib/promotions";
 import { useAsync, usePoll } from "../lib/useAsync";
+import ClaimStages from "../components/ClaimStages.vue";
 import ConditionsTable from "../components/ConditionsTable.vue";
 import CrashReport from "../components/CrashReport.vue";
 import DomainsPanel from "../components/DomainsPanel.vue";
@@ -94,11 +96,11 @@ const activeExceptions = computed(() => data.value?.exceptions ?? []);
 // same declaration for the provider that ships (a Neon branch of production
 // is production-derived).
 const productionDerivedClaims = computed(() =>
-  (data.value?.claims ?? []).filter((claim) => claim.dataProvenance === "production"),
+  (data.value?.claims ?? []).filter((claim) => claimProvenanceFor(claim) === "production"),
 );
 
 function claimProvenanceFor(claim: Claim): string {
-  return claim.dataProvenance ?? "";
+  return claimProvenanceIn(claim, name.value);
 }
 
 // Redeploying and deleting are the project developer's; the materialized
@@ -742,28 +744,38 @@ function historyBy(entry: { reason: string; by?: string }): string {
         <div class="rounded-md border border-default overflow-x-auto">
           <table class="w-full text-xs">
             <tbody>
-              <tr v-for="claim in data.claims" :key="claim.name" class="border-b border-default/50 last:border-0">
-                <td class="px-3 py-2 font-mono text-highlighted">{{ claim.name }}</td>
-                <td class="px-3 py-2 text-dimmed">{{ claim.type }}</td>
-                <td class="px-3 py-2" :class="claim.dataClass ? 'text-toned' : 'text-dimmed'">
-                  {{ claim.dataClass || "unclassified" }}
-                </td>
-                <td class="px-3 py-2">
-                  <UBadge
-                    v-if="claimProvenanceFor(claim) === 'production'"
-                    :color="environment.type === 'preview' ? 'warning' : 'neutral'"
-                    variant="subtle"
-                    size="sm"
-                  >
-                    production-derived
-                  </UBadge>
-                  <span v-else-if="claimProvenanceFor(claim)" class="text-toned">
-                    {{ claimProvenanceFor(claim) }}
-                  </span>
-                  <span v-else class="text-dimmed">undeclared</span>
-                </td>
-                <td class="px-3 py-2 text-dimmed">{{ claim.residency || "unknown location" }}</td>
-              </tr>
+              <template v-for="claim in data.claims" :key="claim.name">
+                <tr class="border-b border-default/50 last:border-0">
+                  <td class="px-3 py-2 font-mono text-highlighted">{{ claim.name }}</td>
+                  <td class="px-3 py-2 text-dimmed">{{ claim.type }}</td>
+                  <td class="px-3 py-2" :class="claim.dataClass ? 'text-toned' : 'text-dimmed'">
+                    {{ claim.dataClass || "unclassified" }}
+                  </td>
+                  <td class="px-3 py-2">
+                    <UBadge
+                      v-if="claimProvenanceFor(claim) === 'production'"
+                      :color="environment.type === 'preview' ? 'warning' : 'neutral'"
+                      variant="subtle"
+                      size="sm"
+                    >
+                      production-derived
+                    </UBadge>
+                    <span v-else-if="claimProvenanceFor(claim)" class="text-toned">
+                      {{ claimProvenanceFor(claim) }}
+                    </span>
+                    <span v-else class="text-dimmed">undeclared</span>
+                  </td>
+                  <td class="px-3 py-2 text-dimmed">{{ claimResidencyIn(claim, name) || "unknown location" }}</td>
+                </tr>
+                <tr
+                  v-if="claim.stages?.some((stage) => stage.environment === name)"
+                  class="border-b border-default/50 last:border-0"
+                >
+                  <td colspan="5" class="px-3 py-2">
+                    <ClaimStages :claim="claim" :role="data.project.role" :environment="name" @changed="refresh" />
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
         </div>

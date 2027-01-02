@@ -174,6 +174,9 @@ func (r *ResourceClaimReconciler) reconcileBoundVolume(
 			SharedWith:       claimNames(shared),
 		},
 	}
+	if err := r.recordBoundVolumeStages(ctx, claim, mode); err != nil {
+		return ctrl.Result{}, err
+	}
 	setClaimCondition(claim, condProvisioned, metav1.ConditionTrue, "Bound",
 		fmt.Sprintf("volume %s (%s, %s) mounted at %s by process %s through %s/%s", pv.Name, volumeCapacity(pv),
 			mode, req.MountPath, req.Process, appNS, pvcName))
@@ -314,7 +317,7 @@ func (r *ResourceClaimReconciler) ensureBoundVolumeClaim(
 		return err
 	}
 	pvc = &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: appNS, Labels: volumeLabels(claim)},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: appNS, Labels: volumeLabels(claim, "")},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{mode},
 			VolumeName:  pv.Name,

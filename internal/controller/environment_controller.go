@@ -174,6 +174,10 @@ const (
 	// environment whose request is waiting is drawn red for being polite.
 	// See internal/api/conditions.go.
 	ConditionClaimsBound = condClaimsBound
+	// ReasonNothingForStage is a stage running without one of its project's
+	// claims: the resource has to be created at the provider by hand, or is a
+	// volume only one pod can attach and production has.
+	ReasonNothingForStage = "NothingForStage"
 	// ReasonNotAdmittedHere is a binding no environment of the providing
 	// project admits a consumer of this class to.
 	ReasonNotAdmittedHere = "NotAdmittedHere"
@@ -821,6 +825,9 @@ type claimEffects struct {
 	// this preview and the claim's own reason — the volume's counterpart
 	// to unboundInPreview.
 	unmountedInPreview []string
+	// unboundInStage names each claim this stage runs without, because its
+	// own resource has to be created by hand at the provider first.
+	unboundInStage []string
 	// unboundHere names each service binding this environment reads none of,
 	// whatever class of environment it is, and why: no environment of the
 	// providing project admits a consumer of this class (#494), or the one
@@ -842,6 +849,98 @@ type claimEffects struct {
 	// claimca.go for why the platform places the file rather than the
 	// application (#456).
 	cas []claimCA
+}
+
+// claimBinding is the binding Secret this environment reads a claim through.
+// An empty name is a binding still to come, which the deploy waits for;
+// without says the environment deploys without the claim, and the reason is on
+// effects.
+func claimBinding(
+	claim *kitchenv1alpha1.ResourceClaim, env *kitchenv1alpha1.Environment, effects *claimEffects,
+) (name string, without bool) {
+	secretName := claim.Status.SecretName
+	// A binding to another project's offering is resolved per class
+	// of *this* environment rather than read off status.secretName,
+	// and never through the preview mode (#494).
+	//
+	// Both halves of that matter. `shared` here means a preview
+	// calls a running environment of the provider rather than a
+	// resource of its own — it does not mean production's address,
+	// which is exactly what a preview must not be handed on the
+	// strength of a grant nobody made. And status.secretName is
+	// only the first class that resolved, so reading it would send
+	// production to the stage a preview was admitted to.
+	if claim.Spec.Type == kitchenv1alpha1.ClaimTypeService {
+		name, refusal := bindingForEnvironment(claim, env)
+		if refusal != "" {
+			note := claim.Name + ": " + refusal
+			if !slices.Contains(effects.unboundHere, note) {
+				effects.unboundHere = append(effects.unboundHere, note)
+				if awaitingApproval(claim) {
+					effects.awaitingHere++
+				}
+			}
+			return "", true
+		}
+		secretName = name
+	} else if env.Spec.Type == kitchenv1alpha1.EnvironmentPreview {
+		switch mode := contract.PreviewMode(claim.Status.PreviewMode); {
+		case mode.Isolated():
+			// The preview reads its own branch's binding, and waits
+			// for it the same way an unbound claim is waited for.
+			secretName = ""
+			for _, branch := range claim.Status.Branches {
+				if branch.Environment == env.Name {
+					secretName = branch.SecretName
+				}
+			}
+			if secretName == "" {
+				return "", false
+			}
+		case mode == contract.PreviewShared:
+			// Production's own binding, because the claim asked for
+			// exactly that by name.
+		case mode == contract.PreviewNone:
+			if !slices.Contains(effects.unboundInPreview, claim.Name+": "+claim.Status.PreviewReason) {
+				effects.unboundInPreview = append(effects.unboundInPreview,
+					claim.Name+": "+claim.Status.PreviewReason)
+			}
+			return "", true
+		default:
+			// The claim was bound by an operator that had not yet
+			// resolved what previews get. Its reconciler writes the
+			// mode on its next pass; nothing is guessed until then.
+			return "", false
+		}
+	}
+	if env.Spec.Type == kitchenv1alpha1.EnvironmentStage && !claim.StageReadsProduction(env.Name) {
+		name, without := stageBinding(claim, env.Name)
+		if without != "" {
+			if !slices.Contains(effects.unboundInStage, without) {
+				effects.unboundInStage = append(effects.unboundInStage, without)
+			}
+			return "", true
+		}
+		if name == "" {
+			return "", false
+		}
+		secretName = name
+	}
+	return secretName, false
+}
+
+// stageBinding is the binding Secret of a stage's own resource: empty while
+// there is none to read yet, which is waited for, or with the note saying why
+// the stage runs without it.
+func stageBinding(claim *kitchenv1alpha1.ResourceClaim, environment string) (secretName, without string) {
+	stage := claim.Stage(environment)
+	switch {
+	case stage == nil:
+		return "", ""
+	case stage.SecretName == "" && stage.Reason == kitchenv1alpha1.ClaimStageUnavailable:
+		return "", claim.Name + ": " + stage.Message
+	}
+	return stage.SecretName, ""
 }
 
 // resolveEnv is the environment a workload of this unit starts with, below
@@ -919,60 +1018,12 @@ func (r *EnvironmentReconciler) resolveEnv(
 					effects.forcesRecreate = append(effects.forcesRecreate, claim.Name)
 				}
 			}
-			secretName := claim.Status.SecretName
-			// A binding to another project's offering is resolved per class
-			// of *this* environment rather than read off status.secretName,
-			// and never through the preview mode (#494).
-			//
-			// Both halves of that matter. `shared` here means a preview
-			// calls a running environment of the provider rather than a
-			// resource of its own — it does not mean production's address,
-			// which is exactly what a preview must not be handed on the
-			// strength of a grant nobody made. And status.secretName is
-			// only the first class that resolved, so reading it would send
-			// production to the stage a preview was admitted to.
-			if claim.Spec.Type == kitchenv1alpha1.ClaimTypeService {
-				name, refusal := bindingForEnvironment(claim, env)
-				if refusal != "" {
-					note := claim.Name + ": " + refusal
-					if !slices.Contains(effects.unboundHere, note) {
-						effects.unboundHere = append(effects.unboundHere, note)
-						if awaitingApproval(claim) {
-							effects.awaitingHere++
-						}
-					}
-					continue
-				}
-				secretName = name
-			} else if isPreview {
-				switch mode := contract.PreviewMode(claim.Status.PreviewMode); {
-				case mode.Isolated():
-					// The preview reads its own branch's binding, and waits
-					// for it the same way an unbound claim is waited for.
-					secretName = ""
-					for _, branch := range claim.Status.Branches {
-						if branch.Environment == env.Name {
-							secretName = branch.SecretName
-						}
-					}
-					if secretName == "" {
-						return nil, effects, true, nil
-					}
-				case mode == contract.PreviewShared:
-					// Production's own binding, because the claim asked for
-					// exactly that by name.
-				case mode == contract.PreviewNone:
-					if !slices.Contains(effects.unboundInPreview, claim.Name+": "+claim.Status.PreviewReason) {
-						effects.unboundInPreview = append(effects.unboundInPreview,
-							claim.Name+": "+claim.Status.PreviewReason)
-					}
-					continue
-				default:
-					// The claim was bound by an operator that had not yet
-					// resolved what previews get. Its reconciler writes the
-					// mode on its next pass; nothing is guessed until then.
-					return nil, effects, true, nil
-				}
+			secretName, without := claimBinding(claim, env, &effects)
+			if without {
+				continue
+			}
+			if secretName == "" {
+				return nil, effects, true, nil
 			}
 			// The authority this binding hands over, mounted whether or not
 			// anything reads the key: the binding names the path it is
@@ -1862,7 +1913,7 @@ func (r *EnvironmentReconciler) unpublished(
 // environment as readily as a preview. The reason says which is being read.
 func recordClaimsBound(env *kitchenv1alpha1.Environment, effects claimEffects) {
 	if len(effects.unboundInPreview) == 0 && len(effects.unmountedInPreview) == 0 &&
-		len(effects.unboundHere) == 0 {
+		len(effects.unboundHere) == 0 && len(effects.unboundInStage) == 0 {
 		meta.RemoveStatusCondition(&env.Status.Conditions, condClaimsBound)
 		return
 	}
@@ -1874,7 +1925,7 @@ func recordClaimsBound(env *kitchenv1alpha1.Environment, effects claimEffects) {
 	if len(effects.unmountedInPreview) > 0 {
 		parts = append(parts, "deployed without the volume of "+strings.Join(effects.unmountedInPreview, "; "))
 	}
-	if previews {
+	if previews && env.Spec.Type == kitchenv1alpha1.EnvironmentPreview {
 		parts = append(parts, "The claim binds nothing in a preview environment, by its provider's "+
 			"declaration and the claim's own choice")
 	}
@@ -1885,8 +1936,14 @@ func recordClaimsBound(env *kitchenv1alpha1.Environment, effects claimEffects) {
 	if len(effects.unboundHere) > 0 {
 		parts = append(parts, "deployed without the address of "+strings.Join(effects.unboundHere, "; "))
 	}
+	if len(effects.unboundInStage) > 0 {
+		parts = append(parts, "deployed without the variables read from "+strings.Join(effects.unboundInStage, "; "))
+	}
 	reason := "NothingForPreviews"
-	if !previews {
+	switch {
+	case previews && env.Spec.Type != kitchenv1alpha1.EnvironmentPreview, len(effects.unboundInStage) > 0:
+		reason = ReasonNothingForStage
+	case !previews:
 		// Refused, or merely not answered yet. The two are one sentence to
 		// the reader and two different things to whoever has to act: a
 		// request nobody has answered is somebody's turn rather than a
@@ -2140,6 +2197,14 @@ func (r *EnvironmentReconciler) reconcileType(
 		return nil
 	}
 	from := env.Spec.Type
+	// Before the type moves, because the type is what every claim is read by:
+	// an environment that stopped being production first would be handed an
+	// empty database on the next pass.
+	if want == kitchenv1alpha1.EnvironmentStage {
+		if err := r.keepReadingProduction(ctx, env); err != nil {
+			return err
+		}
+	}
 	if err := r.Audit.Record(ctx, audit.Transition{
 		Object:     env,
 		Kind:       audit.KindEnvironment,

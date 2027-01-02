@@ -171,6 +171,11 @@ func ClaimFacts(env *kitchenv1alpha1.Environment, claims []kitchenv1alpha1.Resou
 				fact.Provenance = branch.Provenance
 			}
 		}
+		if env.Spec.Type == kitchenv1alpha1.EnvironmentStage && !claim.StageReadsProduction(env.Name) {
+			if stage := claim.Stage(env.Name); stage != nil {
+				fact.Provenance, fact.Residency = stage.Provenance, stage.Residency
+			}
+		}
 		out = append(out, fact)
 	}
 	return out

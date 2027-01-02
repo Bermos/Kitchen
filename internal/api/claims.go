@@ -72,6 +72,10 @@ type createClaimRequest struct {
 
 	DeletionPolicy string `json:"deletionPolicy,omitempty"`
 
+	// SharedWithStages names the stages that read production's resource. A
+	// stage that is not named gets one of its own, empty.
+	SharedWithStages []string `json:"sharedWithStages,omitempty"`
+
 	// Postgres is what the database itself has to be: a major version, the
 	// extensions the application will call for, and the volume behind it.
 	// Only the shape is checked here — whether an extension can actually be
@@ -231,6 +235,11 @@ func (s *Server) createClaim(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	sharedStages, err := s.sharedStagesFromRequest(ctx, project, claimType, body.SharedWithStages)
+	if err != nil {
+		badRequest(w, "%s", err.Error())
+		return
+	}
 	backupSpec, ok := s.claimBackupSpec(w, req, claimType, &body)
 	if !ok {
 		return
@@ -244,13 +253,14 @@ func (s *Server) createClaim(w http.ResponseWriter, req *http.Request) {
 			Annotations: map[string]string{requestedByAnnotation: callerName(caller)},
 		},
 		Spec: kitchenv1alpha1.ResourceClaimSpec{
-			ProjectRef:     kitchenv1alpha1.LocalObjectReference{Name: body.Project},
-			ConnectionRef:  ref,
-			Type:           body.Type,
-			DeletionPolicy: policy,
-			Config:         config,
-			DataClass:      dataClass,
-			Backup:         backupSpec,
+			ProjectRef:       kitchenv1alpha1.LocalObjectReference{Name: body.Project},
+			ConnectionRef:    ref,
+			Type:             body.Type,
+			DeletionPolicy:   policy,
+			SharedWithStages: sharedStages,
+			Config:           config,
+			DataClass:        dataClass,
+			Backup:           backupSpec,
 		},
 	}
 	reason := fmt.Sprintf("claim %s created: %s", claim.Name, body.Type)

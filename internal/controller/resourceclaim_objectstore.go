@@ -90,6 +90,7 @@ func (objectStoreContract) reconcile(
 	brancher := bucketBrancher{provisioner: provisioner, claim: claim.Name}
 	branchErr := r.reconcileBranches(ctx, claim, project.Name, brancher, appNS,
 		conn.Spec.Provider, mode.Isolated())
+	stageErr := r.reconcileStages(ctx, claim, bucketStager(claim, provisioner), appNS, conn.Spec.Provider)
 
 	// A binding is written once, when the bucket is provisioned, and what it
 	// says about the *store* can change under it afterwards — which is
@@ -117,7 +118,7 @@ func (objectStoreContract) reconcile(
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	if branchErr != nil {
+	if branchErr != nil || stageErr != nil {
 		return ctrl.Result{RequeueAfter: claimRequeueDelay}, nil
 	}
 	log.Info("reconciled resource claim", "claim", claim.Name, "secret", claim.Status.SecretName)
@@ -151,6 +152,9 @@ func (objectStoreContract) finalize(
 		if err := r.deleteBranch(ctx, claim, brancher, appNS, branch); err != nil {
 			return err
 		}
+	}
+	if err := r.finalizeStages(ctx, claim, bucketStager(claim, provisioner), appNS); err != nil {
+		return err
 	}
 	if err := r.releaseEnvironments(ctx, claim); err != nil {
 		return err
@@ -196,7 +200,7 @@ func (r *ResourceClaimReconciler) provisionBucket(
 		// finds the bucket by name and re-issues its credential.
 	}
 
-	instance, err := provisionBucketInstance(ctx, claim, provisioner)
+	instance, err := provisionBucketInstance(ctx, claim, claimResource(claim), provisioner)
 	switch {
 	case errors.Is(err, objectstore.ErrNotReady):
 		result, err := r.pending(ctx, claim, "Provisioning", err)
@@ -232,9 +236,9 @@ func (r *ResourceClaimReconciler) provisionBucket(
 func provisionBucketInstance(
 	ctx context.Context,
 	claim *kitchenv1alpha1.ResourceClaim,
+	resource naming.Resource,
 	provisioner objectstore.Provisioner,
 ) (objectstore.Instance, error) {
-	resource := claimResource(claim)
 	requirements := bucketRequirements(claim)
 	if requirements.Empty() {
 		return provisioner.Provision(ctx, resource)
@@ -261,7 +265,7 @@ func bucketRequirements(claim *kitchenv1alpha1.ResourceClaim) objectstore.Requir
 }
 
 // refreshBindingAddresses writes where the store is over every binding this
-// claim owns — its own and each preview's — leaving the credential and the
+// claim owns — its own, each preview's and each stage's — leaving the credential and the
 // bucket name alone.
 //
 // A provisioner that cannot say where its store is without asking it does
@@ -291,6 +295,9 @@ func (r *ResourceClaimReconciler) refreshBindingAddresses(
 	names := []string{claim.Status.SecretName}
 	for _, branch := range claim.Status.Branches {
 		names = append(names, branch.SecretName)
+	}
+	for _, stage := range claim.Status.Stages {
+		names = append(names, stage.SecretName)
 	}
 	for _, name := range names {
 		if name == "" {
@@ -363,6 +370,31 @@ func (b bucketBrancher) deleteBranch(ctx context.Context, instanceID, branchID s
 // bucket already costs only what its objects cost. The claim's status says
 // so in the provider's own words.
 func (bucketBrancher) idler() claimIdler { return nil }
+
+// bucketStager is an object store provisioner as the stage machinery sees it.
+// A store mints a new credential each time it is asked for a bucket, so a
+// stage's is asked for once and refreshBindingAddresses keeps the rest.
+func bucketStager(claim *kitchenv1alpha1.ResourceClaim, provisioner objectstore.Provisioner) claimStager {
+	if provisioner == nil {
+		return claimStager{}
+	}
+	return claimStager{
+		provision: func(
+			ctx context.Context, _ *kitchenv1alpha1.Environment, res naming.Resource,
+		) (claimStageResult, error) {
+			instance, err := provisionBucketInstance(ctx, claim, res, provisioner)
+			if err != nil {
+				return claimStageResult{}, err
+			}
+			return claimStageResult{
+				ID: instance.ID, Name: instance.Name, Residency: instance.Region,
+				Data: bucketBindingData(claim.Name, instance.Binding.Data()),
+			}, nil
+		},
+		deprovision: provisioner.Deprovision,
+		reissues:    true,
+	}
+}
 
 // bucketProvisionerFor builds the object store provisioner for a
 // Connection, reading its access key pair from its credentials secret. The

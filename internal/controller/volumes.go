@@ -130,6 +130,23 @@ func (r *EnvironmentReconciler) volumeMountsFor(
 				return nil, claim.Name, nil, nil
 			}
 		}
+		if env.Spec.Type == kitchenv1alpha1.EnvironmentStage && !claim.StageReadsProduction(env.Name) {
+			if bound {
+				// There is one volume and it is somebody else's, so a stage
+				// reads it without being able to change it.
+				if status.AccessMode == string(corev1.ReadWriteOnce) {
+					unmounted = append(unmounted, claim.Name+": "+boundVolumeWithheld)
+					continue
+				}
+				readOnly = true
+			} else {
+				stage := claim.Stage(env.Name)
+				if stage == nil || stage.VolumeClaimName == "" {
+					return nil, claim.Name, nil, nil
+				}
+				claimName = stage.VolumeClaimName
+			}
+		}
 		mounts = append(mounts, mountedVolume{
 			claim:     claim.Name,
 			process:   status.Process,

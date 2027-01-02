@@ -419,6 +419,8 @@ name against `internal/api/policy.go`, so a route that moves fails them too.
 | POST | `/claims` | Ask for a provisioned resource: a database, a bucket or a cache from a connection — optionally naming what it has to be, and what previews get — an OAuth client from the platform's identity provider, a persistent volume mounted into one of the project's processes — cut fresh, or an existing one the platform did not create — the keys a worker connects to Inngest with, or a binding to something another project offers. On an offering that admits consumers by request, the claim *is* the request and waits in `PendingApproval` | `developer` † |
 | GET | `/claims/{name}` | One claim | `viewer` |
 | DELETE | `/claims/{name}` | Delete it — what happens to the data is its `deletionPolicy`'s call; an OAuth client is always deregistered, and an Inngest app's preview environments are archived | `developer` † |
+| PUT | `/claims/{name}/stages/{environment}` | Whether one stage shares production's resource, `{"shared": true}`, or has its own: `202`. A new one starts empty, and the stage moves once it is ready | `developer` |
+| DELETE | `/claims/{name}/stages/{environment}` | Destroy the resource a stage had of its own, and its data: `202`. Refused with `409` while the stage reads it | `admin` |
 | POST | `/claims/{name}/request` | Ask again for a binding the providing project refused, on the same claim. No body | `developer` |
 | GET | `/claims/{name}/recoveries` | How far back this claim's provider can reconstruct its data, and the copies already recovered | `viewer` |
 | POST | `/claims/{name}/recoveries` | Recover the data to a moment inside that window: `202`, and a *copy* with an address of its own — the claim keeps reading what it was reading | `developer` |

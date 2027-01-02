@@ -137,6 +137,10 @@ type platform struct {
 	// declares what the running release froze.
 	redeployed *redeployed
 
+	// claims is what /claims answers, and what a write to one stage of the
+	// first of them answers with.
+	claims []claim
+
 	// paused is the 202 POST /environments/{name}/pause and /resume answer
 	// with (#656). Nil refuses with a 409, the way the API refuses a preview
 	// that is already in the state asked for.
@@ -330,7 +334,7 @@ func (p *platform) answerSecrets(w http.ResponseWriter, req *http.Request, path 
 	case strings.Contains(path, "/files/") && req.Method == http.MethodPut:
 		p.setFileContent(w, path, body)
 	default:
-		return false
+		return p.answerClaims(w, path)
 	}
 	return true
 }
@@ -703,6 +707,19 @@ func (p *platform) redeployEnvironment(w http.ResponseWriter) {
 		return
 	}
 	writeAnswer(w, http.StatusAccepted, p.redeployed)
+}
+
+// answerClaims is the project's attached resources, and a write to one stage.
+func (p *platform) answerClaims(w http.ResponseWriter, path string) bool {
+	switch {
+	case path == "/claims":
+		writeAnswer(w, http.StatusOK, list[claim]{Items: p.claims})
+	case strings.HasPrefix(path, "/claims/"):
+		writeAnswer(w, http.StatusAccepted, p.claims[0])
+	default:
+		return false
+	}
+	return true
 }
 
 // pauseOrResume answers a pause or a resume with what the test set, or the

@@ -442,6 +442,10 @@ var publishedShapes = map[string]struct {
 	"promotionList": {"A list of promotions, newest first", list[promotion]{}},
 	"environment": {"One environment. Phase is Pending, Deploying, Live, Degraded, Terminating or " +
 		"Paused; a paused preview carries `paused` saying why, by whom and when", environment{}},
+	"claim": {"A resource attached to a project, with what each stage reads from it: `reads` is " +
+		"production, productionReadOnly, own or nothing, and `shared` is what was asked for, which " +
+		"differs while a stage's own is being created", claim{}},
+	"claimList": {"The resources attached to a project", list[claim]{}},
 	"paused": {"A preview paused or resumed. On a resume `outcome` is scaleUp when its release was " +
 		"still there, or rebuild when it had been pruned and `build` is the build of the pull " +
 		"request's head that brings it back", paused{}},
