@@ -452,7 +452,8 @@ var publishedShapes = map[string]struct {
 	"envVarList": {"A project's environment variables: name, whether each has a value (set) and a " +
 		"preview one (previewSet), or the Secret or claim it reads. `value` and `previewValue` " +
 		"carry the literals, and are answered only where they were asked for — never for a " +
-		"variable that reads a secret or a claim", list[envVar]{}},
+		"variable that reads a secret or a claim. `environments` lists the named environments " +
+		"that read something else, in the same shape", list[envVar]{}},
 	"secret": {"One of a project's own secrets: its name, and the `fromSecret` reference an " +
 		"environment variable reads it by. Never a value — no route on the platform answers a " +
 		"secret's", projectSecret{}},

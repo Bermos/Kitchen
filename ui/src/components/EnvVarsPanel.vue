@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api, type EnvVar } from "../lib/api";
+import EnvironmentValues from "./EnvironmentValues.vue";
 import {
   type EnvVarDraft,
   envVarDrafts,
   envVarWrites,
+  environmentProblem,
   newEnvVarDraft,
   renamed,
   withoutShownValues,
@@ -55,7 +57,15 @@ import { may, refusal } from "../lib/policy";
 // value drawn on the screen is not a draft, so replacing one still means
 // typing the new one.
 
-const props = defineProps<{ project: string; role?: string; env?: EnvVar[] }>();
+const props = defineProps<{
+  project: string;
+  role?: string;
+  env?: EnvVar[];
+  /** The environments a variable may be given a value of its own in. */
+  environments?: string[];
+  /** The project's claims, by name. */
+  claims?: string[];
+}>();
 const emit = defineEmits<{ saved: [] }>();
 
 const toast = useToast();
@@ -148,13 +158,17 @@ function keepPreviewValue(envVar: EnvVarDraft) {
   envVar.previewValue = undefined;
 }
 
+// An entry with no environment or no source chosen would be refused, so the
+// save waits for it and the entry says what it is missing.
+const incomplete = computed(() => drafts.value.some((draft) => draft.environments.some((own) => environmentProblem(own))));
+
 const saving = ref(false);
 async function save() {
   // The save control does not exist without the role, and neither does the
   // form's only submit path — but a role that changes under an open page is
   // exactly the case the rest of the dashboard guards, so the write checks
   // too rather than trusting the render.
-  if (!maySave.value || saving.value) return;
+  if (!maySave.value || saving.value || incomplete.value) return;
   saving.value = true;
   try {
     const saved = await api.updateProjectEnv(props.project, envVarWrites(drafts.value));
@@ -201,6 +215,10 @@ async function save() {
           <span class="font-mono">PORT</span> is the platform's, is set on every environment, and is injected ahead of
           these — so a variable named PORT here still wins.
         </p>
+        <p class="text-xs text-dimmed mt-1">
+          A variable can read something else in one environment — a staging database, say. The entry belongs to the
+          environment's name, so it stays when the environment leaves the pipeline.
+        </p>
       </div>
       <div class="flex items-center gap-2 shrink-0">
         <UButton
@@ -230,145 +248,151 @@ async function save() {
     <form class="space-y-4" @submit.prevent="save">
       <div class="rounded-md border border-default bg-muted p-5 space-y-4" :style="{ '--name-width': nameWidth }">
         <p v-if="!drafts.length" class="text-xs text-muted">None yet.</p>
-        <div
-          v-for="(envVar, index) in drafts"
-          :key="index"
-          class="flex items-start gap-2 flex-wrap sm:flex-nowrap"
-        >
-          <UInput
-            v-if="maySave"
-            v-model="envVar.name"
-            placeholder="NAME"
-            class="w-full sm:w-(--name-width) shrink-0 font-mono"
-          />
-          <p
-            v-else
-            class="w-full sm:w-(--name-width) shrink-0 font-mono text-sm text-highlighted min-h-8 pt-1.5 break-all"
-            :title="envVar.name"
-          >
-            {{ envVar.name }}
-          </p>
-          <!-- The value is the variable and the preview value an override of
-               it, so the value is given two thirds of what is left: a URL or a
-               connection string is read whole there rather than broken across
-               two lines beside an override column that is mostly empty. -->
-          <div
-            v-if="!envVar.fromSecret && !envVar.fromClaim"
-            class="flex-1 min-w-40 grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
-          >
-            <!-- The value: shown as presence, replaced by typing. -->
-            <div class="flex items-center gap-2 min-h-8">
-              <UInput
-                v-if="maySave && envVar.value !== undefined"
-                v-model="envVar.value"
-                :placeholder="envVar.set ? 'new value' : 'value'"
-                autocomplete="off"
-                class="flex-1 min-w-0 font-mono"
-              />
-              <!-- A revealed value is drawn as itself, once it has been asked for
-                   and where the variable has not been renamed away from it. -->
-              <p
-                v-else-if="envVar.shown && envVar.set && !renamed(envVar)"
-                class="flex-1 min-w-0 font-mono text-sm text-toned break-all"
-              >
-                {{ envVar.shown.value }}
-              </p>
-              <UBadge
-                v-else
-                :color="envVar.set && renamed(envVar) ? 'warning' : 'neutral'"
-                variant="subtle"
-                size="sm"
-                class="font-mono"
-              >
-                {{ envVar.set ? (renamed(envVar) ? "renamed — set again" : "•••• set") : "no value" }}
-              </UBadge>
-              <UButton
-                v-if="maySave && envVar.value === undefined"
-                color="neutral"
-                variant="link"
-                size="xs"
-                class="px-0"
-                @click="replaceValue(envVar)"
-              >
-                {{ envVar.set && !renamed(envVar) ? "Replace" : "Set" }}
-              </UButton>
-              <UButton
-                v-else-if="maySave && envVar.set"
-                color="neutral"
-                variant="link"
-                size="xs"
-                class="px-0"
-                @click="keepValue(envVar)"
-              >
-                Keep
-              </UButton>
+        <div v-for="(envVar, index) in drafts" :key="index" class="space-y-2">
+          <div class="flex items-start gap-2 flex-wrap sm:flex-nowrap">
+            <UInput
+              v-if="maySave"
+              v-model="envVar.name"
+              placeholder="NAME"
+              class="w-full sm:w-(--name-width) shrink-0 font-mono"
+            />
+            <p
+              v-else
+              class="w-full sm:w-(--name-width) shrink-0 font-mono text-sm text-highlighted min-h-8 pt-1.5 break-all"
+              :title="envVar.name"
+            >
+              {{ envVar.name }}
+            </p>
+            <!-- The value is the variable and the preview value an override of
+                 it, so the value is given two thirds of what is left: a URL or a
+                 connection string is read whole there rather than broken across
+                 two lines beside an override column that is mostly empty. -->
+            <div
+              v-if="!envVar.fromSecret && !envVar.fromClaim"
+              class="flex-1 min-w-40 grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
+            >
+              <!-- The value: shown as presence, replaced by typing. -->
+              <div class="flex items-center gap-2 min-h-8">
+                <UInput
+                  v-if="maySave && envVar.value !== undefined"
+                  v-model="envVar.value"
+                  :placeholder="envVar.set ? 'new value' : 'value'"
+                  autocomplete="off"
+                  class="flex-1 min-w-0 font-mono"
+                />
+                <!-- A revealed value is drawn as itself, once it has been asked for
+                     and where the variable has not been renamed away from it. -->
+                <p
+                  v-else-if="envVar.shown && envVar.set && !renamed(envVar)"
+                  class="flex-1 min-w-0 font-mono text-sm text-toned break-all"
+                >
+                  {{ envVar.shown.value }}
+                </p>
+                <UBadge
+                  v-else
+                  :color="envVar.set && renamed(envVar) ? 'warning' : 'neutral'"
+                  variant="subtle"
+                  size="sm"
+                  class="font-mono"
+                >
+                  {{ envVar.set ? (renamed(envVar) ? "renamed — set again" : "•••• set") : "no value" }}
+                </UBadge>
+                <UButton
+                  v-if="maySave && envVar.value === undefined"
+                  color="neutral"
+                  variant="link"
+                  size="xs"
+                  class="px-0"
+                  @click="replaceValue(envVar)"
+                >
+                  {{ envVar.set && !renamed(envVar) ? "Replace" : "Set" }}
+                </UButton>
+                <UButton
+                  v-else-if="maySave && envVar.set"
+                  color="neutral"
+                  variant="link"
+                  size="xs"
+                  class="px-0"
+                  @click="keepValue(envVar)"
+                >
+                  Keep
+                </UButton>
+              </div>
+              <!-- The preview value, on the same terms. -->
+              <div class="flex items-center gap-2 min-h-8">
+                <UInput
+                  v-if="maySave && envVar.previewValue !== undefined"
+                  v-model="envVar.previewValue"
+                  :placeholder="envVar.previewSet ? 'new preview value' : 'preview value (optional)'"
+                  autocomplete="off"
+                  class="flex-1 min-w-0 font-mono"
+                />
+                <p
+                  v-else-if="envVar.shown && envVar.previewSet && !renamed(envVar)"
+                  class="flex-1 min-w-0 font-mono text-sm text-toned break-all"
+                >
+                  {{ envVar.shown.previewValue }}
+                </p>
+                <UBadge
+                  v-else
+                  :color="envVar.previewSet && renamed(envVar) ? 'warning' : 'neutral'"
+                  variant="subtle"
+                  size="sm"
+                  class="font-mono"
+                >
+                  {{
+                    envVar.previewSet ? (renamed(envVar) ? "renamed — set again" : "•••• preview set") : "no preview value"
+                  }}
+                </UBadge>
+                <UButton
+                  v-if="maySave && envVar.previewValue === undefined"
+                  color="neutral"
+                  variant="link"
+                  size="xs"
+                  class="px-0"
+                  @click="replacePreviewValue(envVar)"
+                >
+                  {{ envVar.previewSet && !renamed(envVar) ? "Replace" : "Set" }}
+                </UButton>
+                <UButton
+                  v-else-if="maySave && envVar.previewSet"
+                  color="neutral"
+                  variant="link"
+                  size="xs"
+                  class="px-0"
+                  @click="keepPreviewValue(envVar)"
+                >
+                  Keep
+                </UButton>
+              </div>
             </div>
-            <!-- The preview value, on the same terms. -->
-            <div class="flex items-center gap-2 min-h-8">
-              <UInput
-                v-if="maySave && envVar.previewValue !== undefined"
-                v-model="envVar.previewValue"
-                :placeholder="envVar.previewSet ? 'new preview value' : 'preview value (optional)'"
-                autocomplete="off"
-                class="flex-1 min-w-0 font-mono"
-              />
-              <p
-                v-else-if="envVar.shown && envVar.previewSet && !renamed(envVar)"
-                class="flex-1 min-w-0 font-mono text-sm text-toned break-all"
-              >
-                {{ envVar.shown.previewValue }}
-              </p>
-              <UBadge
-                v-else
-                :color="envVar.previewSet && renamed(envVar) ? 'warning' : 'neutral'"
-                variant="subtle"
-                size="sm"
-                class="font-mono"
-              >
-                {{
-                  envVar.previewSet ? (renamed(envVar) ? "renamed — set again" : "•••• preview set") : "no preview value"
-                }}
-              </UBadge>
-              <UButton
-                v-if="maySave && envVar.previewValue === undefined"
-                color="neutral"
-                variant="link"
-                size="xs"
-                class="px-0"
-                @click="replacePreviewValue(envVar)"
-              >
-                {{ envVar.previewSet && !renamed(envVar) ? "Replace" : "Set" }}
-              </UButton>
-              <UButton
-                v-else-if="maySave && envVar.previewSet"
-                color="neutral"
-                variant="link"
-                size="xs"
-                class="px-0"
-                @click="keepPreviewValue(envVar)"
-              >
-                Keep
-              </UButton>
-            </div>
+            <UBadge v-else color="neutral" variant="subtle" size="sm" class="font-mono mt-1.5 flex-1">
+              {{ envVar.fromSecret ? `secret ${envVar.fromSecret.name}/${envVar.fromSecret.key}` : `claim ${envVar.fromClaim!.name}/${envVar.fromClaim!.key}` }}
+            </UBadge>
+            <UButton
+              v-if="maySave"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              icon="i-lucide-x"
+              aria-label="Remove variable"
+              class="mt-1"
+              @click="removeEnvVar(index)"
+            />
           </div>
-          <UBadge v-else color="neutral" variant="subtle" size="sm" class="font-mono mt-1.5 flex-1">
-            {{ envVar.fromSecret ? `secret ${envVar.fromSecret.name}/${envVar.fromSecret.key}` : `claim ${envVar.fromClaim!.name}/${envVar.fromClaim!.key}` }}
-          </UBadge>
-          <UButton
-            v-if="maySave"
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            icon="i-lucide-x"
-            aria-label="Remove variable"
-            class="mt-1"
-            @click="removeEnvVar(index)"
+          <EnvironmentValues
+            v-model="envVar.environments"
+            :project="project"
+            :editable="maySave"
+            :moved="renamed(envVar)"
+            :environments="environments ?? []"
+            :claims="claims ?? []"
           />
         </div>
       </div>
 
       <div v-if="maySave" class="flex justify-end">
-        <UButton type="submit" :loading="saving" icon="i-lucide-check">Save variables</UButton>
+        <UButton type="submit" :loading="saving" :disabled="incomplete" icon="i-lucide-check">Save variables</UButton>
       </div>
       <p v-else-if="readOnlyReason" class="text-xs text-muted">{{ readOnlyReason }}.</p>
     </form>

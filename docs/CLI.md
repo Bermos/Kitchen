@@ -706,8 +706,15 @@ kitchen env set API_URL=https://api.example.com --preview API_URL=https://api.in
 kitchen env set --from-secret API_KEY=kitchen-project-secrets:shop-api-key
 kitchen env set --from-claim DATABASE_URL=shop-db:url
 kitchen env set --from-file .env
+kitchen env set --environment shop-staging --from-claim DATABASE_URL=shop-staging-db:url
 kitchen env rm LOG_LEVEL --yes
+kitchen env rm DATABASE_URL --environment shop-staging --yes
 ```
+
+`--environment` is [what one environment reads
+instead](api/projects.md#a-different-value-in-one-environment). Setting it
+leaves the variable itself and every other environment alone, and removing it
+puts that environment back on what the others read.
 
 `--from-secret` names a Secret of the project's — its own secrets above, a
 claim's binding, or one an operator put in its namespace. The platform's own

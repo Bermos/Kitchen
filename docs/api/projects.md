@@ -1036,6 +1036,55 @@ never read back. That is what a credential should be rather than a literal
 `value`: the project's configuration then holds a reference, and rotating the
 credential is one write that touches no configuration at all.
 
+### A different value in one environment
+
+`environments` is what the variable is in the environments it names, in place
+of whatever everybody else reads:
+
+```json
+{"env": [
+   {"name": "DATABASE_URL", "fromClaim": {"name": "shop-db", "key": "url"},
+    "environments": [
+      {"name": "shop-staging", "fromClaim": {"name": "shop-staging-db", "key": "url"}}]}]}
+```
+
+An entry takes one source — `value`, `fromSecret` or `fromClaim` — and it need
+not be the kind the variable itself uses. An empty `value` is an empty string
+there, on purpose.
+
+- **Leaving `environments` out keeps what is stored**, even where the same
+  write changes the variable's own source. A client that has never heard of the
+  field cannot put staging back on production's database by saving something
+  else. `[]` clears the entries, and a list replaces them.
+- **An entry that is a name alone keeps what that environment reads**, be it a
+  literal or a reference. Where there is nothing to keep it is a `400`, which
+  is what a renamed variable meets.
+- **Removing the variable removes its entries.** The list is still the whole
+  list.
+- **The environment has to be one of the project's**, or one its
+  [pipeline](promotions.md) names that nothing has deployed into yet: the value
+  has to be there before the first deploy, which is the one that runs the
+  migrations. Anything else is a `400`. So is a preview, which takes
+  `previewValue` or its claim's preview mode instead.
+- **It belongs to the environment's name, not to the stage**, so it stays when
+  the environment leaves the pipeline.
+
+A variable that exists for one environment only is an empty string in the
+others.
+
+A project's read answers each entry as it does the variable — `set`, or the
+reference — and the values route below adds the literals. A value set here
+wins over `kitchen.json`, which can declare what every environment reads and
+not what one does.
+
+Like every variable it lands with the next release. What is already running
+keeps its own until then, but **an environment refuses to move onto a release
+made before its value was set** — a rollback, mostly — because that release
+carries only what the others read. It stays on what it runs, `Ready=False` with
+reason `EnvironmentValueMissing`, and
+[redeploying it](environments.md#redeploying-what-is-already-there) makes a
+release of the same commit that has the value.
+
 ### What a `fromSecret` may name
 
 A reference is resolved in the project's application namespace, and that

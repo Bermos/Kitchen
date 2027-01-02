@@ -1090,6 +1090,20 @@ type envVarRequest struct {
 	PreviewValue *string     `json:"previewValue,omitempty"`
 	FromSecret   *keyRefView `json:"fromSecret,omitempty"`
 	FromClaim    *keyRefView `json:"fromClaim,omitempty"`
+	// Environments is a pointer because a client that has never heard of it
+	// leaves it out, and that has to keep what is stored: read as "none", it
+	// would put a staging environment back on production's database. An empty
+	// list is how somebody says none.
+	Environments *[]environmentEnvVarRequest `json:"environments,omitempty"`
+}
+
+// environmentEnvVarRequest is a variable's source in one named environment. An
+// entry naming no source keeps the one it has, whichever kind that is.
+type environmentEnvVarRequest struct {
+	Name       string      `json:"name"`
+	Value      *string     `json:"value,omitempty"`
+	FromSecret *keyRefView `json:"fromSecret,omitempty"`
+	FromClaim  *keyRefView `json:"fromClaim,omitempty"`
 }
 
 // envVarsFromRequest turns the request's variables into the spec's, refusing
@@ -1106,7 +1120,12 @@ type envVarRequest struct {
 // the project's, and not one of the platform's own in the same namespace. See
 // internal/controller/appsecretrefs.go for which those are and why the rule is
 // a name rather than a lookup.
-func envVarsFromRequest(vars []envVarRequest, existing []kitchenv1alpha1.EnvVar) ([]kitchenv1alpha1.EnvVar, error) {
+//
+// `admit` answers whether an environment may be named, and is asked only about
+// one a variable did not already name.
+func envVarsFromRequest(
+	vars []envVarRequest, existing []kitchenv1alpha1.EnvVar, admit func(environment string) error,
+) ([]kitchenv1alpha1.EnvVar, error) {
 	stored := make(map[string]kitchenv1alpha1.EnvVar, len(existing))
 	for _, v := range existing {
 		stored[v.Name] = v
@@ -1133,49 +1152,157 @@ func envVarsFromRequest(vars []envVarRequest, existing []kitchenv1alpha1.EnvVar)
 				}
 			}
 		}
-		sources := 0
-		if value != nil && *value != "" {
-			sources++
-		}
-		if v.FromSecret != nil {
-			sources++
-		}
-		if v.FromClaim != nil {
-			sources++
-		}
-		if sources > 1 {
-			return nil, fmt.Errorf("env var %q names more than one source: use value, fromSecret or fromClaim, not several", name)
-		}
 		spec := kitchenv1alpha1.EnvVar{Name: name}
-		if value != nil {
-			spec.Value = *value
+		var err error
+		spec.Value, spec.SecretRef, spec.FromResourceClaim, err = envSourceFromRequest(
+			name, value, v.FromSecret, v.FromClaim)
+		if err != nil {
+			return nil, err
 		}
 		if previewValue != nil {
 			spec.PreviewValue = *previewValue
 		}
-		if v.FromSecret != nil {
-			if v.FromSecret.Name == "" || v.FromSecret.Key == "" {
-				return nil, fmt.Errorf("env var %q: fromSecret needs both a name and a key", name)
-			}
-			// A reference reaches the application namespace, and the platform
-			// keeps its own synced credentials there too — the registry's
-			// docker config and the git token, both shared by every project
-			// on their Connection. Naming one would be this API handing back
-			// a credential it is careful never to read (#426).
-			if err := controller.CheckEnvSecretRef(name, v.FromSecret.Name); err != nil {
-				return nil, err
-			}
-			spec.SecretRef = &kitchenv1alpha1.SecretKeySelector{Name: v.FromSecret.Name, Key: v.FromSecret.Key}
-		}
-		if v.FromClaim != nil {
-			if v.FromClaim.Name == "" || v.FromClaim.Key == "" {
-				return nil, fmt.Errorf("env var %q: fromClaim needs both a name and a key", name)
-			}
-			spec.FromResourceClaim = &kitchenv1alpha1.ResourceClaimKeySelector{Name: v.FromClaim.Name, Key: v.FromClaim.Key}
+		spec.Environments, err = environmentValuesFromRequest(name, v.Environments, stored[name].Environments, admit)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, spec)
 	}
 	return out, nil
+}
+
+// envSourceFromRequest reads the one source a variable names, for the variable
+// itself and for its entry in one environment alike.
+func envSourceFromRequest(
+	name string, value *string, fromSecret, fromClaim *keyRefView,
+) (string, *kitchenv1alpha1.SecretKeySelector, *kitchenv1alpha1.ResourceClaimKeySelector, error) {
+	sources := 0
+	if value != nil && *value != "" {
+		sources++
+	}
+	if fromSecret != nil {
+		sources++
+	}
+	if fromClaim != nil {
+		sources++
+	}
+	if sources > 1 {
+		return "", nil, nil, fmt.Errorf(
+			"env var %q names more than one source: use value, fromSecret or fromClaim, not several", name)
+	}
+	if fromSecret != nil {
+		if fromSecret.Name == "" || fromSecret.Key == "" {
+			return "", nil, nil, fmt.Errorf("env var %q: fromSecret needs both a name and a key", name)
+		}
+		// A reference reaches the application namespace, and the platform
+		// keeps its own synced credentials there too — the registry's
+		// docker config and the git token, both shared by every project
+		// on their Connection. Naming one would be this API handing back
+		// a credential it is careful never to read (#426).
+		if err := controller.CheckEnvSecretRef(name, fromSecret.Name); err != nil {
+			return "", nil, nil, err
+		}
+		return "", &kitchenv1alpha1.SecretKeySelector{Name: fromSecret.Name, Key: fromSecret.Key}, nil, nil
+	}
+	if fromClaim != nil {
+		if fromClaim.Name == "" || fromClaim.Key == "" {
+			return "", nil, nil, fmt.Errorf("env var %q: fromClaim needs both a name and a key", name)
+		}
+		return "", nil, &kitchenv1alpha1.ResourceClaimKeySelector{Name: fromClaim.Name, Key: fromClaim.Key}, nil
+	}
+	if value == nil {
+		return "", nil, nil, nil
+	}
+	return *value, nil, nil, nil
+}
+
+// environmentValuesFromRequest is one variable's per-environment entries after
+// a write. No list keeps the stored entries, whatever else about the variable
+// changed; a list replaces them, and an entry in it naming no source keeps the
+// source that environment already had — a client that was shown `set: true`
+// has nothing else to send.
+//
+// An entry with no source for an environment that had none is refused: it is a
+// variable renamed out from under its values, and storing it would hand that
+// environment an empty string.
+func environmentValuesFromRequest(
+	variable string,
+	asked *[]environmentEnvVarRequest,
+	existing []kitchenv1alpha1.EnvironmentEnvVar,
+	admit func(environment string) error,
+) ([]kitchenv1alpha1.EnvironmentEnvVar, error) {
+	if asked == nil {
+		return existing, nil
+	}
+	stored := make(map[string]kitchenv1alpha1.EnvironmentEnvVar, len(existing))
+	for _, own := range existing {
+		stored[own.Name] = own
+	}
+	out := make([]kitchenv1alpha1.EnvironmentEnvVar, 0, len(*asked))
+	seen := map[string]bool{}
+	for _, own := range *asked {
+		environment := strings.TrimSpace(own.Name)
+		if environment == "" {
+			return nil, fmt.Errorf("env var %q: every entry in environments needs the environment's name", variable)
+		}
+		if seen[environment] {
+			return nil, fmt.Errorf("env var %q names environment %q twice", variable, environment)
+		}
+		seen[environment] = true
+
+		prior, had := stored[environment]
+		if !had {
+			if err := admit(environment); err != nil {
+				return nil, fmt.Errorf("env var %q: %w", variable, err)
+			}
+		}
+		if own.Value == nil && own.FromSecret == nil && own.FromClaim == nil {
+			if !had {
+				return nil, fmt.Errorf(
+					"env var %q has no value for environment %q: send a value, fromSecret or fromClaim",
+					variable, environment)
+			}
+			out = append(out, prior)
+			continue
+		}
+		entry := kitchenv1alpha1.EnvironmentEnvVar{Name: environment}
+		var err error
+		entry.Value, entry.SecretRef, entry.FromResourceClaim, err = envSourceFromRequest(
+			variable, own.Value, own.FromSecret, own.FromClaim)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+// admitEnvironmentValue says whether a variable may be given a value in this
+// environment: one of the project's durable environments, or one its pipeline
+// names and no build has created yet — the value has to be there before the
+// first deploy, which is the one that runs the migrations.
+func (s *Server) admitEnvironmentValue(
+	ctx context.Context, project *kitchenv1alpha1.Project, name string,
+) error {
+	env := &kitchenv1alpha1.Environment{}
+	err := s.get(ctx, name, env)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil && env.Spec.ProjectRef.Name == project.Name {
+		if env.Spec.Type == kitchenv1alpha1.EnvironmentPreview {
+			return fmt.Errorf("%q is a preview, which comes and goes with its pull request: use previewValue, "+
+				"or the claim's preview mode", name)
+		}
+		return nil
+	}
+	if apierrors.IsNotFound(err) && (name == controller.ProductionTargetEnvironmentName(project) ||
+		project.Spec.Promotion.StageIndex(name) >= 0) {
+		return nil
+	}
+	// Somebody else's environment is answered as one that is not there.
+	return fmt.Errorf("project %q has no environment %q: declare it, or name it in the pipeline, first",
+		project.Name, name)
 }
 
 // applyResource sets one compute resource as both request and limit —
@@ -1739,7 +1866,7 @@ func projectEnvReadTransition(
 ) audit.Transition {
 	literals := make([]string, 0, len(views))
 	for _, view := range views {
-		if view.Value != "" || view.PreviewValue != "" {
+		if view.holdsLiteral() {
 			literals = append(literals, view.Name)
 		}
 	}
@@ -1788,7 +1915,9 @@ func (s *Server) patchProjectEnv(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	env, err := envVarsFromRequest(*body.Env, project.Spec.Env)
+	env, err := envVarsFromRequest(*body.Env, project.Spec.Env, func(environment string) error {
+		return s.admitEnvironmentValue(ctx, project, environment)
+	})
 	if err != nil {
 		badRequest(w, "%s", err.Error())
 		return

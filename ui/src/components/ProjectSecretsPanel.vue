@@ -112,7 +112,11 @@ async function save() {
  * answer "is this one actually in use". */
 function readersOf(secret: ProjectSecret): string[] {
   return (props.env ?? [])
-    .filter((v) => v.fromSecret?.name === secret.reference.name && v.fromSecret?.key === secret.reference.key)
+    .filter((v) =>
+      [v, ...(v.environments ?? [])].some(
+        ({ fromSecret }) => fromSecret?.name === secret.reference.name && fromSecret?.key === secret.reference.key,
+      ),
+    )
     .map((v) => v.name);
 }
 

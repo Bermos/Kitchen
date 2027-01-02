@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  environmentProblem,
   envVarDrafts,
   envVarWrites,
+  newEnvironmentEdit,
   newEnvVarDraft,
   renamed,
   withoutShownValues,
@@ -105,5 +107,73 @@ describe("env var drafts", () => {
     draft.name = " LOG_LEVEL ";
     draft.value = "debug";
     expect(envVarWrites([draft, newEnvVarDraft()])).toEqual([{ name: "LOG_LEVEL", value: "debug" }]);
+  });
+});
+
+describe("a variable's own values per environment", () => {
+  const stored = () =>
+    envVarDrafts([
+      {
+        name: "DATABASE_URL",
+        set: false,
+        previewSet: false,
+        fromClaim: { name: "shop-db", key: "url" },
+        environments: [
+          { name: "shop-staging", set: true },
+          { name: "shop-demo", set: false, fromClaim: { name: "shop-demo-db", key: "url" } },
+        ],
+      },
+    ]);
+
+  it("stay out of a write that did not touch them, so the platform keeps its own", () => {
+    expect(envVarWrites(stored())[0]).not.toHaveProperty("environments");
+  });
+
+  it("go back by name when one of them changes", () => {
+    const drafts = stored();
+    drafts[0].environments[0].edit = { ...newEnvironmentEdit(), kind: "claim", claim: "shop-staging-db" };
+    expect(envVarWrites(drafts)[0].environments).toEqual([
+      { name: "shop-staging", fromClaim: { name: "shop-staging-db", key: "url" } },
+      { name: "shop-demo" },
+    ]);
+  });
+
+  it("are all gone only when every one was removed", () => {
+    const drafts = stored();
+    drafts[0].environments.splice(0, 1);
+    expect(envVarWrites(drafts)[0].environments).toEqual([{ name: "shop-demo" }]);
+    drafts[0].environments = [];
+    expect(envVarWrites(drafts)[0].environments).toEqual([]);
+  });
+
+  it("restate a reference under a new variable name, and leave a literal to be refused", () => {
+    const drafts = stored();
+    drafts[0].name = "DB_URL";
+    expect(envVarWrites(drafts)[0].environments).toEqual([
+      { name: "shop-staging" },
+      { name: "shop-demo", fromClaim: { name: "shop-demo-db", key: "url" } },
+    ]);
+  });
+
+  it("are shown under a variable that is itself a reference, and never sent", () => {
+    const shown = withShownValues(stored(), [
+      {
+        name: "DATABASE_URL",
+        set: false,
+        previewSet: false,
+        fromClaim: { name: "shop-db", key: "url" },
+        environments: [{ name: "shop-staging", set: true, value: "postgres://staging" }],
+      },
+    ]);
+    expect(shown[0].environments[0].shown).toBe("postgres://staging");
+    expect(envVarWrites(shown)[0]).not.toHaveProperty("environments");
+    expect(withoutShownValues(shown)[0].environments[0].shown).toBeUndefined();
+  });
+
+  it("say what an unfinished entry is missing", () => {
+    const entry = { name: "", set: false, stored: false, edit: newEnvironmentEdit() };
+    expect(environmentProblem(entry)).toContain("environment");
+    expect(environmentProblem({ ...entry, name: "shop-staging" })).toBe("");
+    expect(environmentProblem({ ...entry, name: "shop-staging", edit: { ...entry.edit, kind: "claim" } })).toContain("claim");
   });
 });

@@ -437,6 +437,9 @@ A change confined to the preview override — the two releases agree about what
 every environment but a preview runs with — carries `previewOnly: true`.
 Without it a preview-only edit would read, on a production environment, as a
 change to production.
+One confined to [named
+environments](projects.md#a-different-value-in-one-environment) carries their
+names as `onlyIn`, for the same reason.
 
 The runtime and the process list are reported as themselves, with both values:
 a port, a replica count and a cron expression are configuration a viewer

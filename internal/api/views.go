@@ -17,6 +17,7 @@ limitations under the License.
 package api
 
 import (
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -118,6 +119,24 @@ type envVarView struct {
 	PreviewSet bool        `json:"previewSet"`
 	FromSecret *keyRefView `json:"fromSecret,omitempty"`
 	FromClaim  *keyRefView `json:"fromClaim,omitempty"`
+	// Environments are the named environments that read something else.
+	Environments []environmentEnvVarView `json:"environments,omitempty"`
+}
+
+// environmentEnvVarView is a variable in one named environment, on the same
+// terms as the variable: presence and references, never a literal.
+type environmentEnvVarView struct {
+	Name       string      `json:"name"`
+	Set        bool        `json:"set"`
+	FromSecret *keyRefView `json:"fromSecret,omitempty"`
+	FromClaim  *keyRefView `json:"fromClaim,omitempty"`
+}
+
+// environmentEnvVarValueView is the same with its literal, for the values
+// route alone.
+type environmentEnvVarValueView struct {
+	environmentEnvVarView
+	Value string `json:"value,omitempty"`
 }
 
 // envVarValueView is the same variable with the literal the project typed
@@ -142,6 +161,15 @@ type envVarValueView struct {
 	// `previewSet` above are what tell those two apart.
 	Value        string `json:"value,omitempty"`
 	PreviewValue string `json:"previewValue,omitempty"`
+	// Environments shadows the embedded list, which carries no literals.
+	Environments []environmentEnvVarValueView `json:"environments,omitempty"`
+}
+
+// holdsLiteral reports whether any literal is being answered for this
+// variable, its own or one environment's.
+func (v envVarValueView) holdsLiteral() bool {
+	return v.Value != "" || v.PreviewValue != "" ||
+		slices.ContainsFunc(v.Environments, func(own environmentEnvVarValueView) bool { return own.Value != "" })
 }
 
 // keyRefView names one key of a Secret or a ResourceClaim binding.
@@ -152,13 +180,31 @@ type keyRefView struct {
 
 func envVarViewOf(v kitchenv1alpha1.EnvVar) envVarView {
 	view := envVarView{Name: v.Name, Set: v.Value != "", PreviewSet: v.PreviewValue != ""}
-	if v.SecretRef != nil {
-		view.FromSecret = &keyRefView{Name: v.SecretRef.Name, Key: v.SecretRef.Key}
-	}
-	if v.FromResourceClaim != nil {
-		view.FromClaim = &keyRefView{Name: v.FromResourceClaim.Name, Key: v.FromResourceClaim.Key}
+	view.FromSecret, view.FromClaim = refViews(v.SecretRef, v.FromResourceClaim)
+	for _, own := range v.Environments {
+		view.Environments = append(view.Environments, environmentEnvVarViewOf(own))
 	}
 	return view
+}
+
+func environmentEnvVarViewOf(own kitchenv1alpha1.EnvironmentEnvVar) environmentEnvVarView {
+	view := environmentEnvVarView{Name: own.Name}
+	view.FromSecret, view.FromClaim = refViews(own.SecretRef, own.FromResourceClaim)
+	view.Set = own.Value != "" && view.FromSecret == nil && view.FromClaim == nil
+	return view
+}
+
+// refViews is the two references a variable may name, as the API answers them.
+func refViews(
+	secret *kitchenv1alpha1.SecretKeySelector, claim *kitchenv1alpha1.ResourceClaimKeySelector,
+) (fromSecret, fromClaim *keyRefView) {
+	if secret != nil {
+		fromSecret = &keyRefView{Name: secret.Name, Key: secret.Key}
+	}
+	if claim != nil {
+		fromClaim = &keyRefView{Name: claim.Name, Key: claim.Key}
+	}
+	return fromSecret, fromClaim
 }
 
 func envVarViews(env []kitchenv1alpha1.EnvVar) []envVarView {
@@ -185,6 +231,13 @@ func envVarValueViews(env []kitchenv1alpha1.EnvVar) []envVarValueView {
 			view.Set, view.PreviewSet = false, false
 		} else {
 			view.Value, view.PreviewValue = v.Value, v.PreviewValue
+		}
+		for _, own := range v.Environments {
+			ownView := environmentEnvVarValueView{environmentEnvVarView: environmentEnvVarViewOf(own)}
+			if ownView.Set {
+				ownView.Value = own.Value
+			}
+			view.Environments = append(view.Environments, ownView)
 		}
 		out = append(out, view)
 	}
