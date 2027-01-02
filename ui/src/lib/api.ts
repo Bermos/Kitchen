@@ -2876,6 +2876,9 @@ export interface Claim {
   previewMode?: string;
   previewReason?: string;
   previewChoice?: string;
+  /** What each stage of the project reads from this claim. Absent when the
+   * project has no stages, or the type gives them nothing of their own. */
+  stages?: ClaimStage[];
   /** The provider's declarations about the workload that reads the claim:
    * no environment reading it idles to zero, and it is deployed by
    * recreation with a gap in serving. Absent means neither. */
@@ -2917,6 +2920,28 @@ export interface Claim {
   redirectURIs?: string[];
   callbackPaths?: string[];
   scopes?: string[];
+}
+
+/** One stage's half of a claim: production's resource, or one of its own. */
+export interface ClaimStage {
+  environment: string;
+  /** What the stage reads now: "production", "productionReadOnly", "own" or
+   * "nothing". */
+  reads: string;
+  /** What was asked for. It differs from `reads` while the stage's own is
+   * being created, because the stage stays on production's until then. */
+  shared: boolean;
+  /** Whether it has a resource of its own, read or not. */
+  hasOwn: boolean;
+  instanceName?: string;
+  idle?: boolean;
+  /** The environment is no longer a stage, and what it had is still here. */
+  removed?: boolean;
+  /** The provider's declarations about the stage's own resource. */
+  dataProvenance?: string;
+  residency?: string;
+  reason?: string;
+  message?: string;
 }
 
 /** How far back a claim's provider can actually reconstruct its data, as the
@@ -6008,6 +6033,17 @@ export const api = {
   // Answers 202: the operator's finalizer finishes the teardown — branches,
   // binding secrets and, under deletionPolicy Delete, the database itself.
   deleteClaim: (name: string) => request<Claim>("DELETE", `/claims/${name}`),
+
+  // Whether a stage shares production's resource. Giving one its own answers
+  // 202: the stage moves once the operator has made it.
+  shareClaimWithStage: (name: string, environment: string, shared: boolean) =>
+    request<Claim>("PUT", `/claims/${encodeURIComponent(name)}/stages/${encodeURIComponent(environment)}`, {
+      shared,
+    }),
+  // Destroys what a stage had of its own, with its data. Refused while the
+  // stage reads it.
+  deleteClaimStage: (name: string, environment: string) =>
+    request<Claim>("DELETE", `/claims/${encodeURIComponent(name)}/stages/${encodeURIComponent(environment)}`),
 
   // Point-in-time recovery, where the provider can do it. Recovering makes a
   // sibling database and touches nothing the application reads; promoting

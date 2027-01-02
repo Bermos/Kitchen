@@ -1724,6 +1724,10 @@ func (s *Server) patchProject(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		project.Spec.Promotion = stages
+		if err := s.refuseProductionOnStageData(ctx, project); err != nil {
+			writeJSON(w, http.StatusConflict, errorBody{Error: err.Error()})
+			return
+		}
 	}
 	if !s.applyProjectDeclarations(ctx, w, project, body) {
 		return

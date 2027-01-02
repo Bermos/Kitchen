@@ -103,6 +103,7 @@ func (redisContract) reconcile(
 	mode := declare(claim, claimType, conn.Spec.Provider)
 	branchErr := r.reconcileBranches(ctx, claim, project.Name, cacheBrancher{provisioner}, appNS,
 		conn.Spec.Provider, mode.Isolated())
+	stageErr := r.reconcileStages(ctx, claim, cacheStager(claim, provisioner), appNS, conn.Spec.Provider)
 
 	reason := fmt.Sprintf("claim %s bound: %s via %s", claim.Name, claim.Spec.Type, conn.Name)
 	if err := r.bind(ctx, claim, conn.Spec.Provider, reason, map[string]any{
@@ -116,7 +117,7 @@ func (redisContract) reconcile(
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	if branchErr != nil {
+	if branchErr != nil || stageErr != nil {
 		return ctrl.Result{RequeueAfter: claimRequeueDelay}, nil
 	}
 	log.Info("reconciled resource claim", "claim", claim.Name, "secret", claim.Status.SecretName)
@@ -153,6 +154,9 @@ func (redisContract) finalize(
 		if err := r.deleteBranch(ctx, claim, brancher, appNS, branch); err != nil {
 			return err
 		}
+	}
+	if err := r.finalizeStages(ctx, claim, cacheStager(claim, provisioner), appNS); err != nil {
+		return err
 	}
 	if err := r.releaseEnvironments(ctx, claim); err != nil {
 		return err
@@ -191,7 +195,7 @@ func (r *ResourceClaimReconciler) provisionCache(
 		return ctrl.Result{}, true, err
 	}
 
-	instance, err := provisionCacheInstance(ctx, claim, provisioner)
+	instance, err := provisionCacheInstance(ctx, claim, claimResource(claim), provisioner)
 	if err != nil && bound {
 		// A claim already bound never loses its binding to a recomposition
 		// that failed: the instance the application is reading is still
@@ -238,9 +242,9 @@ func (r *ResourceClaimReconciler) provisionCache(
 func provisionCacheInstance(
 	ctx context.Context,
 	claim *kitchenv1alpha1.ResourceClaim,
+	resource naming.Resource,
 	provisioner cache.Provisioner,
 ) (cache.Instance, error) {
-	resource := claimResource(claim)
 	requirements := cacheRequirements(claim)
 	if requirements.Empty() {
 		return provisioner.Provision(ctx, resource)
@@ -300,6 +304,28 @@ func (b cacheBrancher) idler() claimIdler {
 		return nil
 	}
 	return branchIdler{idle: idling.IdleBranch, wake: idling.WakeBranch}
+}
+
+// cacheStager is a cache provisioner as the stage machinery sees it.
+func cacheStager(claim *kitchenv1alpha1.ResourceClaim, provisioner cache.Provisioner) claimStager {
+	if provisioner == nil {
+		return claimStager{}
+	}
+	return claimStager{
+		provision: func(
+			ctx context.Context, _ *kitchenv1alpha1.Environment, res naming.Resource,
+		) (claimStageResult, error) {
+			instance, err := provisionCacheInstance(ctx, claim, res, provisioner)
+			if err != nil {
+				return claimStageResult{}, err
+			}
+			return claimStageResult{
+				ID: instance.ID, Name: instance.Name, Residency: instance.Region, Data: instance.Binding.Data(),
+			}, nil
+		},
+		deprovision: provisioner.Deprovision,
+		idler:       cacheBrancher{provisioner}.idler(),
+	}
 }
 
 // cacheProvisionerFor builds the cache provisioner for a Connection.

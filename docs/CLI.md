@@ -453,6 +453,7 @@ give.
 | `kitchen env list/set/rm` | The project's environment variables; `list --values` reads each literal back, which is a `developer`'s read and never a secret's | `GET`/`PATCH /projects/{name}/env`, `GET /projects/{name}` |
 | `kitchen secret list/set/rm` | The project's own secrets — credentials the platform did not mint | `GET /projects/{name}/secrets`, `PUT`/`DELETE /projects/{name}/secrets/{secret}` |
 | `kitchen files list/set/rm` | The configuration files the project places into its workloads — what software the platform did not build is configured by | `GET /projects/{name}`, `PATCH /projects/{name}`, `PUT /projects/{name}/files/{file}` |
+| `kitchen claims` | What is attached to the project and what each stage reads from it; (`share`, `unshare`) having a stage read production's resource or one of its own, (`delete-stage`) destroying one it had | `GET /claims`, `PUT`/`DELETE /claims/{name}/stages/{environment}` |
 | `kitchen rollback` | Put an environment back on an earlier release, saying what that changes first | `GET /releases/{name}/config-diff`, `PATCH /environments/{name}` |
 | `kitchen redeploy` | Deploy the commit an environment is already on again, with the project's settings as they stand | `POST /environments/{name}/redeploy` |
 | `kitchen pause` | Pause a preview: its workloads stop and its release is no longer kept by retention | `GET /environments/{name}`, `POST /environments/{name}/pause` |
@@ -757,6 +758,30 @@ kitchen env set --from-secret SMTP_PASSWORD=kitchen-project-secrets:SMTP_PASSWOR
 
 Unlike a variable, a rotated secret reaches what is already running: the
 platform restarts whatever reads it.
+
+### What each stage reads
+
+A stage gets a database, cache, bucket or volume of its own unless the claim
+says it shares production's.
+
+```sh
+kitchen claims
+kitchen claims unshare shop-db --environment shop-staging --yes
+kitchen claims share   shop-db --environment shop-staging --yes
+kitchen claims delete-stage shop-db --environment shop-staging --yes
+```
+
+```
+NAME     TYPE      PHASE  STAGES
+shop-db  postgres  Bound  shop-staging: production's until its own is ready
+```
+
+`unshare` gives the stage an empty resource and restarts it there once it is
+ready. `share` puts it back on production's and keeps the one it had;
+`delete-stage` destroys that one, with its data, and is refused while the stage
+reads it. All three ask first. What a claim *is* — its type, its provider, its
+size — is still `kitchen api`'s to create:
+[What a stage gets](api/claims.md#what-a-stage-gets).
 
 ### Configuration files
 

@@ -6834,6 +6834,11 @@ spec:
                 - Retain
                 - Delete
                 type: string
+              discardStages:
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               projectRef:
                 properties:
                   name:
@@ -6859,6 +6864,11 @@ spec:
                   - name
                   type: object
                 type: array
+              sharedWithStages:
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               type:
                 enum:
                 - postgres
@@ -7192,6 +7202,52 @@ spec:
                     - state
                     type: object
                 type: object
+              stages:
+                items:
+                  properties:
+                    environment:
+                      type: string
+                    idle:
+                      type: boolean
+                    instanceID:
+                      type: string
+                    instanceName:
+                      type: string
+                    message:
+                      type: string
+                    persistentVolume:
+                      type: string
+                    provenance:
+                      enum:
+                      - production
+                      - masked
+                      - synthetic
+                      type: string
+                    reason:
+                      enum:
+                      - Provisioning
+                      - ProvisionFailed
+                      - Unavailable
+                      type: string
+                    removed:
+                      type: boolean
+                    residency:
+                      type: string
+                    secretName:
+                      type: string
+                    shared:
+                      type: boolean
+                    volumeClaimName:
+                      type: string
+                  required:
+                  - environment
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - environment
+                x-kubernetes-list-type: map
+              stagesSettled:
+                type: boolean
               volume:
                 properties:
                   accessMode:

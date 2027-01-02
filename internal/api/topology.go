@@ -631,6 +631,11 @@ func newTrafficIndex(in topologyInputs, scope projectScope) *trafficIndex {
 				ix.instances[name] = node
 			}
 		}
+		for _, stage := range claim.Status.Stages {
+			if stage.InstanceID != "" {
+				ix.instances[stage.InstanceID] = node
+			}
+		}
 		for _, branch := range claim.Status.Branches {
 			if branch.ID != "" {
 				ix.instances[branch.ID] = node

@@ -132,7 +132,7 @@ func (volumeContract) reconcile(
 	}
 
 	pvcName := volumeClaimName(claim.Name)
-	boundTo, err := r.ensureProductionVolume(ctx, claim, appNS, pvcName, class.Name, req, mode)
+	boundTo, err := r.ensureVolume(ctx, claim, appNS, pvcName, "", class.Name, req, mode)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -168,6 +168,7 @@ func (volumeContract) reconcile(
 	previews, previewErr := r.reconcilePreviewVolumes(ctx, claim, project.Name, appNS, class.Name, req, mode,
 		previewMode.Isolated(), previous)
 	status.Previews = previews
+	stageErr := r.reconcileStageVolumes(ctx, claim, appNS, class.Name, req, mode)
 	claim.Status.Volume = status
 	setClaimCondition(claim, condProvisioned, metav1.ConditionTrue, "Provisioned",
 		fmt.Sprintf("volume %s/%s (%s, %s from StorageClass %s) mounted at %s by process %s",
@@ -190,7 +191,7 @@ func (volumeContract) reconcile(
 		}); err != nil {
 		return ctrl.Result{}, err
 	}
-	if previewErr != nil {
+	if previewErr != nil || stageErr != nil {
 		// The production mount works either way; the condition carries the
 		// complaint and the requeue retries it.
 		return ctrl.Result{RequeueAfter: claimRequeueDelay}, nil
@@ -241,6 +242,11 @@ func (volumeContract) finalize(
 	if claim.Status.Volume != nil && claim.Status.Volume.PersistentVolume != "" {
 		err := r.setReclaimPolicy(ctx, claim.Status.Volume.PersistentVolume, corev1.PersistentVolumeReclaimDelete)
 		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	for _, stage := range claim.Status.Stages {
+		if err := r.destroyStageVolume(ctx, appNS, stage); err != nil {
 			return err
 		}
 	}
@@ -331,7 +337,7 @@ func (r *ResourceClaimReconciler) storageClassFor(ctx context.Context, name stri
 	return class, nil
 }
 
-// ensureProductionVolume makes sure the claim's own PVC exists, and answers
+// ensureVolume makes sure the claim's own PVC exists, and answers
 // the PersistentVolume it is bound to once it is — recording, under Retain,
 // that the volume is to outlive the namespace. The answer is empty while the
 // PVC is unbound, which is not a reason to wait: a class that binds on first
@@ -342,10 +348,10 @@ func (r *ResourceClaimReconciler) storageClassFor(ctx context.Context, name stri
 // PersistentVolume this claim's earlier life left behind, labelled with the
 // project and the claim, is pre-bound to the new PVC rather than a fresh one
 // being cut. That is how a retained volume comes back.
-func (r *ResourceClaimReconciler) ensureProductionVolume(
+func (r *ResourceClaimReconciler) ensureVolume(
 	ctx context.Context,
 	claim *kitchenv1alpha1.ResourceClaim,
-	appNS, name, className string,
+	appNS, name, environment, className string,
 	req volume.Requirements,
 	mode corev1.PersistentVolumeAccessMode,
 ) (string, error) {
@@ -353,11 +359,11 @@ func (r *ResourceClaimReconciler) ensureProductionVolume(
 	err := r.Get(ctx, types.NamespacedName{Namespace: appNS, Name: name}, pvc)
 	switch {
 	case apierrors.IsNotFound(err):
-		retained, err := r.retainedVolume(ctx, claim)
+		retained, err := r.retainedVolume(ctx, claim, environment)
 		if err != nil {
 			return "", err
 		}
-		pvc = newVolumeClaim(claim, appNS, name, "", className, req.Size, mode)
+		pvc = newVolumeClaim(claim, appNS, name, environment, className, req.Size, mode)
 		if retained != nil {
 			// The retained volume is the data, and its class and modes are
 			// where and how the data is: the new PVC takes them from the
@@ -385,7 +391,7 @@ func (r *ResourceClaimReconciler) ensureProductionVolume(
 		return "", nil
 	}
 	if claim.Spec.DeletionPolicy != kitchenv1alpha1.ClaimDelete {
-		if err := r.retainVolume(ctx, claim, pvc.Spec.VolumeName); err != nil {
+		if err := r.retainVolume(ctx, claim, environment, pvc.Spec.VolumeName); err != nil {
 			return "", err
 		}
 	}
@@ -490,10 +496,6 @@ func newVolumeClaim(
 	appNS, name, environment, className, size string,
 	mode corev1.PersistentVolumeAccessMode,
 ) *corev1.PersistentVolumeClaim {
-	labels := volumeLabels(claim)
-	if environment != "" {
-		labels[labelEnvironment] = environment
-	}
 	quantity, err := resource.ParseQuantity(size)
 	if err != nil {
 		// Validated before anything reaches here; a PVC asking for nothing
@@ -501,7 +503,7 @@ func newVolumeClaim(
 		quantity = resource.Quantity{}
 	}
 	return &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: appNS, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: appNS, Labels: volumeLabels(claim, environment)},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{mode},
 			StorageClassName: ptr.To(className),
@@ -512,13 +514,19 @@ func newVolumeClaim(
 	}
 }
 
-func volumeLabels(claim *kitchenv1alpha1.ResourceClaim) map[string]string {
-	return map[string]string{
+// volumeLabels says whose volume this is. environment is empty for
+// production's.
+func volumeLabels(claim *kitchenv1alpha1.ResourceClaim, environment string) map[string]string {
+	labels := map[string]string{
 		labelProject:        claim.Spec.ProjectRef.Name,
 		labelClaim:          claim.Name,
 		labelClaimNamespace: claim.Namespace,
 		labelManagedByKey:   labelManagedByValue,
 	}
+	if environment != "" {
+		labels[labelEnvironment] = environment
+	}
+	return labels
 }
 
 func (r *ResourceClaimReconciler) deleteVolumeClaim(ctx context.Context, appNS, name string) error {
@@ -534,7 +542,9 @@ func (r *ResourceClaimReconciler) deleteVolumeClaim(ctx context.Context, appNS, 
 // project: reclaim policy Retain, plus the labels a later claim finds it by.
 // It is done at binding time rather than at deletion time because at
 // deletion time the namespace may already be going.
-func (r *ResourceClaimReconciler) retainVolume(ctx context.Context, claim *kitchenv1alpha1.ResourceClaim, name string) error {
+func (r *ResourceClaimReconciler) retainVolume(
+	ctx context.Context, claim *kitchenv1alpha1.ResourceClaim, environment, name string,
+) error {
 	pv := &corev1.PersistentVolume{}
 	if err := r.Get(ctx, types.NamespacedName{Name: name}, pv); err != nil {
 		return client.IgnoreNotFound(err)
@@ -545,7 +555,7 @@ func (r *ResourceClaimReconciler) retainVolume(ctx context.Context, claim *kitch
 	if pv.Labels == nil {
 		pv.Labels = map[string]string{}
 	}
-	for key, value := range volumeLabels(claim) {
+	for key, value := range volumeLabels(claim, environment) {
 		if pv.Labels[key] != value {
 			pv.Labels[key] = value
 			changed = true
@@ -584,15 +594,19 @@ func (r *ResourceClaimReconciler) setReclaimPolicy(
 func (r *ResourceClaimReconciler) retainedVolume(
 	ctx context.Context,
 	claim *kitchenv1alpha1.ResourceClaim,
+	environment string,
 ) (*corev1.PersistentVolume, error) {
 	volumes := &corev1.PersistentVolumeList{}
-	if err := r.List(ctx, volumes, client.MatchingLabels(volumeLabels(claim))); err != nil {
+	if err := r.List(ctx, volumes, client.MatchingLabels(volumeLabels(claim, environment))); err != nil {
 		return nil, err
 	}
 	candidates := make([]*corev1.PersistentVolume, 0, 1)
 	for i := range volumes.Items {
 		pv := &volumes.Items[i]
-		if !pv.DeletionTimestamp.IsZero() {
+		// Production's own carries no environment, and a selector cannot ask
+		// for that: without this a stage's volume would come back as
+		// production's.
+		if !pv.DeletionTimestamp.IsZero() || pv.Labels[labelEnvironment] != environment {
 			continue
 		}
 		switch pv.Status.Phase {

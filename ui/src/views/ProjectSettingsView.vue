@@ -41,6 +41,7 @@ import { useAsync } from "../lib/useAsync";
 import { volumeInitDrafts, volumeInitProblems, volumeInitWrites, type VolumeInitDraft } from "../lib/workloads";
 import ClaimModal from "../components/ClaimModal.vue";
 import ClaimRecoveryModal from "../components/ClaimRecoveryModal.vue";
+import ClaimStages from "../components/ClaimStages.vue";
 import EnvVarsPanel from "../components/EnvVarsPanel.vue";
 import KeysPanel from "../components/KeysPanel.vue";
 import MembersPanel from "../components/MembersPanel.vue";
@@ -986,171 +987,180 @@ async function deleteProject() {
                     variables reference or as a mount.
                   </td>
                 </tr>
-                <tr v-for="claim in claims" :key="claim.name" class="border-b border-muted last:border-0">
-                  <td class="px-3 py-2 text-highlighted font-medium">{{ claim.name }}</td>
-                  <td class="px-3 py-2">
-                    <UBadge color="neutral" variant="subtle" size="sm" class="font-mono">{{ claim.type }}</UBadge>
-                    <!-- What a preview gets, in the provider's own words on
-                         hover: a preview writing to production is marked on
-                         rather than implied by the absence of a badge. -->
-                    <UBadge
-                      v-if="claim.previewMode"
-                      :color="claim.previewMode === 'shared' ? 'warning' : 'neutral'"
-                      variant="subtle"
-                      size="sm"
-                      class="ml-1"
-                      :title="claim.previewReason"
-                    >
-                      previews: {{ claim.previewMode }}
-                    </UBadge>
-                    <UBadge v-if="claim.keepsPodsRunning" color="warning" variant="subtle" size="sm" class="ml-1">
-                      no scale to zero
-                    </UBadge>
-                    <UBadge
-                      v-if="claim.idleReason && !claim.keepsPodsRunning"
-                      :color="claim.canIdle ? 'neutral' : 'warning'"
-                      variant="subtle"
-                      size="sm"
-                      class="ml-1"
-                      :title="claim.idleReason"
-                    >
-                      idle preview: {{ claim.canIdle ? "parks with it" : "keeps running" }}
-                    </UBadge>
-                    <UBadge v-if="claim.forcesRecreate" color="warning" variant="subtle" size="sm" class="ml-1">
-                      downtime on deploy
-                    </UBadge>
-                    <UBadge
-                      v-if="claimBackupBadge(claim)"
-                      :color="claimBackupBadge(claim)!.color"
-                      variant="subtle"
-                      size="sm"
-                      class="ml-1"
-                      :title="claimBackupBadge(claim)!.title"
-                    >
-                      {{ claimBackupBadge(claim)!.label }}
-                    </UBadge>
-                    <!-- Who signed the database this binds. Beside the
-                         backup badge because both are facts about the
-                         resource rather than about what was asked for, and
-                         both are read the same way: the label is the state,
-                         the title is the platform's sentence about it. -->
-                    <UBadge
-                      v-if="claimCertificateBadge(claim)"
-                      :color="claimCertificateBadge(claim)!.color"
-                      variant="subtle"
-                      size="sm"
-                      class="ml-1"
-                      :title="claimCertificateBadge(claim)!.title"
-                    >
-                      {{ claimCertificateBadge(claim)!.label }}
-                    </UBadge>
-                    <UBadge
-                      v-for="requirement in claimRequirements(claim)"
-                      :key="requirement"
-                      color="neutral"
-                      variant="subtle"
-                      size="sm"
-                      class="ml-1 font-mono"
-                    >
-                      {{ requirement }}
-                    </UBadge>
-                  </td>
-                  <td class="px-3 py-2 text-xs whitespace-nowrap">
-                    <!-- The two data facts, absences said out loud: the class
-                         the claim was filed under, and what the provider says
-                         the data derives from. -->
-                    <span :class="claim.dataClass ? 'text-toned' : 'text-dimmed'">
-                      {{ claim.dataClass || "unclassified" }}
-                    </span>
-                    <span class="text-dimmed"> · </span>
-                    <span
-                      :class="
-                        claim.dataProvenance === 'production'
-                          ? 'text-warning'
-                          : claim.dataProvenance
-                            ? 'text-toned'
-                            : 'text-dimmed'
-                      "
-                    >
-                      {{ claim.dataProvenance || "undeclared" }}
-                    </span>
-                    <span v-if="claimRecoveryPoint(claim)" class="block text-dimmed">
-                      {{ claimRecoveryPoint(claim) }}
-                    </span>
-                  </td>
-                  <td class="px-3 py-2 font-mono text-xs text-toned">
-                    <template v-if="claim.connection">via {{ claim.connection }}</template>
-                    <template v-else-if="claim.volume">
-                      <span :title="claim.volume.accessModeReason">
-                        {{ claim.volume.mountPath }} on {{ claim.volume.process }}
-                      </span>
-                      <!-- Two projects holding one filesystem is a fact that
-                           must not have to be discovered, so the claim says
-                           it where somebody is already looking at it. -->
-                      <span
-                        v-if="claim.volume.bound?.sharedWith?.length"
-                        class="block text-dimmed"
-                        :title="claim.volume.bound.sharedWith.join('\n')"
+                <template v-for="claim in claims" :key="claim.name">
+                  <tr class="border-b border-muted last:border-0">
+                    <td class="px-3 py-2 text-highlighted font-medium">{{ claim.name }}</td>
+                    <td class="px-3 py-2">
+                      <UBadge color="neutral" variant="subtle" size="sm" class="font-mono">{{ claim.type }}</UBadge>
+                      <!-- What a preview gets, in the provider's own words on
+                           hover: a preview writing to production is marked on
+                           rather than implied by the absence of a badge. -->
+                      <UBadge
+                        v-if="claim.previewMode"
+                        :color="claim.previewMode === 'shared' ? 'warning' : 'neutral'"
+                        variant="subtle"
+                        size="sm"
+                        class="ml-1"
+                        :title="claim.previewReason"
                       >
-                        shared with {{ claim.volume.bound.sharedWith.join(", ") }}
+                        previews: {{ claim.previewMode }}
+                      </UBadge>
+                      <UBadge v-if="claim.keepsPodsRunning" color="warning" variant="subtle" size="sm" class="ml-1">
+                        no scale to zero
+                      </UBadge>
+                      <UBadge
+                        v-if="claim.idleReason && !claim.keepsPodsRunning"
+                        :color="claim.canIdle ? 'neutral' : 'warning'"
+                        variant="subtle"
+                        size="sm"
+                        class="ml-1"
+                        :title="claim.idleReason"
+                      >
+                        idle preview: {{ claim.canIdle ? "parks with it" : "keeps running" }}
+                      </UBadge>
+                      <UBadge v-if="claim.forcesRecreate" color="warning" variant="subtle" size="sm" class="ml-1">
+                        downtime on deploy
+                      </UBadge>
+                      <UBadge
+                        v-if="claimBackupBadge(claim)"
+                        :color="claimBackupBadge(claim)!.color"
+                        variant="subtle"
+                        size="sm"
+                        class="ml-1"
+                        :title="claimBackupBadge(claim)!.title"
+                      >
+                        {{ claimBackupBadge(claim)!.label }}
+                      </UBadge>
+                      <!-- Who signed the database this binds. Beside the
+                           backup badge because both are facts about the
+                           resource rather than about what was asked for, and
+                           both are read the same way: the label is the state,
+                           the title is the platform's sentence about it. -->
+                      <UBadge
+                        v-if="claimCertificateBadge(claim)"
+                        :color="claimCertificateBadge(claim)!.color"
+                        variant="subtle"
+                        size="sm"
+                        class="ml-1"
+                        :title="claimCertificateBadge(claim)!.title"
+                      >
+                        {{ claimCertificateBadge(claim)!.label }}
+                      </UBadge>
+                      <UBadge
+                        v-for="requirement in claimRequirements(claim)"
+                        :key="requirement"
+                        color="neutral"
+                        variant="subtle"
+                        size="sm"
+                        class="ml-1 font-mono"
+                      >
+                        {{ requirement }}
+                      </UBadge>
+                    </td>
+                    <td class="px-3 py-2 text-xs whitespace-nowrap">
+                      <!-- The two data facts, absences said out loud: the class
+                           the claim was filed under, and what the provider says
+                           the data derives from. -->
+                      <span :class="claim.dataClass ? 'text-toned' : 'text-dimmed'">
+                        {{ claim.dataClass || "unclassified" }}
                       </span>
-                    </template>
-                    <template v-else-if="claim.redirectURIs?.length">
-                      <span :title="claim.redirectURIs.join('\n')">
-                        {{ claim.redirectURIs.length }} redirect URI{{ claim.redirectURIs.length === 1 ? "" : "s" }}
+                      <span class="text-dimmed"> · </span>
+                      <span
+                        :class="
+                          claim.dataProvenance === 'production'
+                            ? 'text-warning'
+                            : claim.dataProvenance
+                              ? 'text-toned'
+                              : 'text-dimmed'
+                        "
+                      >
+                        {{ claim.dataProvenance || "undeclared" }}
                       </span>
-                    </template>
-                    <template v-else>—</template>
-                  </td>
-                  <td class="px-3 py-2"><PhaseBadge :phase="claim.phase" /></td>
-                  <!-- What the binding is: the secret the variables read, or
-                       for a volume the claim its process mounts. -->
-                  <td
-                    class="px-3 py-2 font-mono text-xs text-muted truncate max-w-96"
-                    :title="claim.secret || claim.volume?.claimName"
-                  >
-                    {{ claim.secret || claim.volume?.claimName || "not bound yet" }}
-                  </td>
-                  <td class="px-3 py-2 text-xs text-muted whitespace-nowrap">
-                    <template v-if="claim.type === 'oidcClient'">on delete: deregister the client</template>
-                    <!-- A binding provisions nothing, so there is no policy
-                         and nothing for one to keep: the row says what
-                         deleting it actually does. -->
-                    <template v-else-if="claim.type === 'service'">on delete: the offering stays offered</template>
-                    <!-- An Inngest Cloud claim carries a policy the API
-                         refuses to set: the app and the keys are the
-                         account's, so the row says what actually happens. -->
-                    <template v-else-if="claim.type === 'inngest' && !claim.inngest?.selfHosted">
-                      on delete: the app stays at Inngest
-                    </template>
-                    <template v-else>
-                      on delete: {{ claim.deletionPolicy === "Delete" ? "delete data" : "retain data" }}
-                    </template>
-                  </td>
-                  <td class="px-3 py-2 text-right whitespace-nowrap">
-                    <ClaimRecoveryModal
-                      v-if="mayReadRecovery && offersRecovery(claim)"
-                      class="mr-1"
-                      :claim="claim.name"
-                      :project="project.name"
-                      :role="project.role"
-                      @changed="refresh"
-                    />
-                    <UButton
-                      v-if="mayUnclaim && (!destroysData(claim) || mayUnclaimData)"
-                      color="neutral"
-                      variant="subtle"
-                      size="xs"
-                      icon="i-lucide-trash-2"
-                      @click="claimToDelete = claim"
+                      <span v-if="claimRecoveryPoint(claim)" class="block text-dimmed">
+                        {{ claimRecoveryPoint(claim) }}
+                      </span>
+                    </td>
+                    <td class="px-3 py-2 font-mono text-xs text-toned">
+                      <template v-if="claim.connection">via {{ claim.connection }}</template>
+                      <template v-else-if="claim.volume">
+                        <span :title="claim.volume.accessModeReason">
+                          {{ claim.volume.mountPath }} on {{ claim.volume.process }}
+                        </span>
+                        <!-- Two projects holding one filesystem is a fact that
+                             must not have to be discovered, so the claim says
+                             it where somebody is already looking at it. -->
+                        <span
+                          v-if="claim.volume.bound?.sharedWith?.length"
+                          class="block text-dimmed"
+                          :title="claim.volume.bound.sharedWith.join('\n')"
+                        >
+                          shared with {{ claim.volume.bound.sharedWith.join(", ") }}
+                        </span>
+                      </template>
+                      <template v-else-if="claim.redirectURIs?.length">
+                        <span :title="claim.redirectURIs.join('\n')">
+                          {{ claim.redirectURIs.length }} redirect URI{{ claim.redirectURIs.length === 1 ? "" : "s" }}
+                        </span>
+                      </template>
+                      <template v-else>—</template>
+                    </td>
+                    <td class="px-3 py-2"><PhaseBadge :phase="claim.phase" /></td>
+                    <!-- What the binding is: the secret the variables read, or
+                         for a volume the claim its process mounts. -->
+                    <td
+                      class="px-3 py-2 font-mono text-xs text-muted truncate max-w-96"
+                      :title="claim.secret || claim.volume?.claimName"
                     >
-                      Delete
-                    </UButton>
-                    <span v-else-if="mayUnclaim" class="text-xs text-muted" :title="claimDeleteRefusal(claim)">
-                      admin only
-                    </span>
-                  </td>
-                </tr>
+                      {{ claim.secret || claim.volume?.claimName || "not bound yet" }}
+                    </td>
+                    <td class="px-3 py-2 text-xs text-muted whitespace-nowrap">
+                      <template v-if="claim.type === 'oidcClient'">on delete: deregister the client</template>
+                      <!-- A binding provisions nothing, so there is no policy
+                           and nothing for one to keep: the row says what
+                           deleting it actually does. -->
+                      <template v-else-if="claim.type === 'service'">on delete: the offering stays offered</template>
+                      <!-- An Inngest Cloud claim carries a policy the API
+                           refuses to set: the app and the keys are the
+                           account's, so the row says what actually happens. -->
+                      <template v-else-if="claim.type === 'inngest' && !claim.inngest?.selfHosted">
+                        on delete: the app stays at Inngest
+                      </template>
+                      <template v-else>
+                        on delete: {{ claim.deletionPolicy === "Delete" ? "delete data" : "retain data" }}
+                      </template>
+                    </td>
+                    <td class="px-3 py-2 text-right whitespace-nowrap">
+                      <ClaimRecoveryModal
+                        v-if="mayReadRecovery && offersRecovery(claim)"
+                        class="mr-1"
+                        :claim="claim.name"
+                        :project="project.name"
+                        :role="project.role"
+                        @changed="refresh"
+                      />
+                      <UButton
+                        v-if="mayUnclaim && (!destroysData(claim) || mayUnclaimData)"
+                        color="neutral"
+                        variant="subtle"
+                        size="xs"
+                        icon="i-lucide-trash-2"
+                        @click="claimToDelete = claim"
+                      >
+                        Delete
+                      </UButton>
+                      <span v-else-if="mayUnclaim" class="text-xs text-muted" :title="claimDeleteRefusal(claim)">
+                        admin only
+                      </span>
+                    </td>
+                  </tr>
+                  <!-- Which of its stages read production's and which their
+                       own, and the control that changes it. -->
+                  <tr v-if="claim.stages?.length" class="border-b border-muted last:border-0">
+                    <td colspan="8" class="px-3 py-2">
+                      <ClaimStages :claim="claim" :role="project.role" @changed="refresh" />
+                    </td>
+                  </tr>
+                </template>
                 <!-- Why a claim was refused, in the provider's own words. -->
                 <tr
                   v-for="claim in refusedClaims"

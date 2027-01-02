@@ -2568,7 +2568,14 @@ status:
                                         # empty until a base backup has been taken and read back
     archiving: healthy                  # healthy | failing | unknown — is WAL reaching the destination
     archivingMessage: ""                # the database's own account of it
-  conditions: [...]                     # Ready, Provisioned, PreviewBranchesReady, RecoveriesReady
+  stagesSettled: true                   # the one-time upgrade step has listed the stages that were here before it
+  stages:                               # one entry per stage of the pipeline
+    - environment: my-shop-staging
+      shared: false                     # still on production's, whatever was asked for
+      instanceName: my-shop-db-…        # its own, kept when it goes back to sharing
+      secretName: shop-db-binding-…
+      provenance: synthetic
+  conditions: [...]                     # Ready, Provisioned, PreviewBranchesReady, StagesReady, RecoveriesReady
 ```
 
 Reconcile: require the `database` capability on the Connection (Pending, saying so,
@@ -2588,6 +2595,16 @@ name; `none` binds them to nothing, and the Environment says so rather than
 failing. `status.keepsPodsRunning` and `status.forcesRecreate` are the
 provider's declarations about the workload, which the Environment reconciler
 acts on. [docs/api/claims.md](api/claims.md) carries the matrix.
+
+**A stage gets a resource of its own**, provisioned the way production's is and
+never torn down with the stage. `spec.sharedWithStages` lists the stages that
+read production's instead, and `spec.discardStages` is a one-shot request to
+destroy what a stage had of its own, which the operator clears once it is done.
+A claim from before this keeps its stages on production's: the first reconcile
+after the upgrade lists them, once, and records that in `status.stagesSettled`.
+A stage that is being moved off production's stays on it until its own is
+ready. [docs/api/claims.md](api/claims.md#what-a-stage-gets) says what each type
+gives a stage.
 
 **The binding is composed on every pass and written whenever it differs**, so a
 release that changes what a binding holds reaches the claims that already exist

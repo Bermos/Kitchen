@@ -169,6 +169,9 @@ func (r *ResourceClaimReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
+	if err := r.settleStages(ctx, claim); err != nil {
+		return ctrl.Result{}, err
+	}
 	return contract.reconcile(ctx, r, claim, project, conn)
 }
 

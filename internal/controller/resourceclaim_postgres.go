@@ -152,6 +152,7 @@ func (postgresContract) reconcile(
 	brancher := databaseBrancher{provisioner: provisioner, claim: claim.Name}
 	branchErr := r.reconcileBranches(ctx, claim, project.Name, brancher, appNS,
 		conn.Spec.Provider, mode.Isolated())
+	stageErr := r.reconcileStages(ctx, claim, databaseStager(claim, provisioner), appNS, conn.Spec.Provider)
 
 	// What this database can be recovered to, and what has been. It runs
 	// after the shared binding exists and before the bind below writes the
@@ -173,7 +174,7 @@ func (postgresContract) reconcile(
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	if branchErr != nil || recoveryErr != nil || backupErr != nil {
+	if branchErr != nil || stageErr != nil || recoveryErr != nil || backupErr != nil {
 		// The shared binding works either way; the branch, recovery and
 		// backup status carry the provider's complaint and the requeue
 		// retries it. A backup that could not be configured is emphatically
@@ -219,6 +220,9 @@ func (postgresContract) finalize(
 		if err := r.deleteBranch(ctx, claim, brancher, appNS, branch); err != nil {
 			return err
 		}
+	}
+	if err := r.finalizeStages(ctx, claim, databaseStager(claim, provisioner), appNS); err != nil {
+		return err
 	}
 	if provisioner != nil {
 		if err := r.finalizeRecoveries(ctx, claim, provisioner, appNS); err != nil {
@@ -279,7 +283,7 @@ func (r *ResourceClaimReconciler) provision(
 		return ctrl.Result{}, true, err
 	}
 
-	instance, err := provisionInstance(ctx, claim, provisioner)
+	instance, err := provisionInstance(ctx, claim, claimResource(claim), provisioner)
 	if err != nil && bound {
 		// The requeue is what makes the refresh happen without anybody
 		// nudging it: a database that was restarting when the operator came
@@ -351,9 +355,9 @@ func (r *ResourceClaimReconciler) provision(
 func provisionInstance(
 	ctx context.Context,
 	claim *kitchenv1alpha1.ResourceClaim,
+	resource naming.Resource,
 	provisioner database.Provisioner,
 ) (database.Instance, error) {
-	resource := claimResource(claim)
 	requirements := claimRequirements(claim)
 	if requirements.Empty() {
 		return provisioner.Provision(ctx, resource)
@@ -489,6 +493,31 @@ func (b databaseBrancher) idler() claimIdler {
 		return nil
 	}
 	return branchIdler{idle: idling.IdleBranch, wake: idling.WakeBranch}
+}
+
+// databaseStager is a database provisioner as the stage machinery sees it. A
+// nil provisioner, which is finalization with the Connection gone, asks
+// nothing of anybody.
+func databaseStager(claim *kitchenv1alpha1.ResourceClaim, provisioner database.Provisioner) claimStager {
+	if provisioner == nil {
+		return claimStager{}
+	}
+	return claimStager{
+		provision: func(
+			ctx context.Context, _ *kitchenv1alpha1.Environment, res naming.Resource,
+		) (claimStageResult, error) {
+			instance, err := provisionInstance(ctx, claim, res, provisioner)
+			if err != nil {
+				return claimStageResult{}, err
+			}
+			return claimStageResult{
+				ID: instance.ID, Name: instance.Name, Residency: instance.Region,
+				Data: databaseBindingData(claim.Name, instance.Binding),
+			}, nil
+		},
+		deprovision: provisioner.Deprovision,
+		idler:       databaseBrancher{provisioner: provisioner, claim: claim.Name}.idler(),
+	}
 }
 
 // branchIdler is one provisioner's two parking methods as claimIdler. It is a
@@ -805,7 +834,7 @@ func (r *ResourceClaimReconciler) deleteBranch(
 func branchReason(err error) string {
 	if errors.Is(err, database.ErrNotReady) || errors.Is(err, objectstore.ErrNotReady) ||
 		errors.Is(err, inngest.ErrNotReady) || errors.Is(err, cache.ErrNotReady) {
-		return "BranchProvisioning"
+		return reasonBranchProvisioning
 	}
 	return "BranchFailed"
 }

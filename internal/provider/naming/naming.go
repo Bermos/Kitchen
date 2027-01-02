@@ -97,6 +97,11 @@ type Resource struct {
 	Project string
 	Claim   string
 
+	// Stage is the stage Environment this resource is for, and empty for the
+	// claim's own. A stage's resource is a second one of the same claim, so
+	// its name has to differ from the claim's and from every other claim's.
+	Stage string
+
 	// Name is the provider-side name this claim's resource is already known
 	// by, off the claim's status. A bound claim keeps it whatever the naming
 	// rules have since become.
@@ -136,7 +141,20 @@ type Provider struct {
 }
 
 // Qualified is the name a new resource of this claim gets.
+//
+// A stage's carries a digest as well. Claim "db" on stage "blue" and a claim
+// called "db-blue" would otherwise spell one name in one project, and the
+// project is all an owner lookup can tell apart.
 func (r Resource) Qualified(limit int) string {
+	if r.Stage != "" {
+		sum := sha256.Sum256([]byte(r.Project + "/" + r.Claim + "/" + r.Stage))
+		suffix := "-" + hex.EncodeToString(sum[:])[:digestLength]
+		head := Prefix + r.Project + "-" + r.Claim + "-" + r.Stage
+		if limit > 0 {
+			limit -= len(suffix)
+		}
+		return Truncate(head, limit) + suffix
+	}
 	return Truncate(Prefix+r.Project+"-"+r.Claim, limit)
 }
 
@@ -175,6 +193,11 @@ func Resolve(ctx context.Context, res Resource, p Provider) (string, error) {
 		return qualified, nil
 	}
 
+	// No stage had a resource before names carried the project, so there is
+	// no older name to look under.
+	if res.Stage != "" {
+		return qualified, nil
+	}
 	legacy := res.Legacy(p.Limit)
 	if legacy == qualified {
 		return qualified, nil

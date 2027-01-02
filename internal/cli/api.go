@@ -2116,6 +2116,51 @@ const (
 	resumeRebuild = "rebuild"
 )
 
+// claim is what this client reads of a resource attached to a project.
+type claim struct {
+	Name           string       `json:"name"`
+	Project        string       `json:"project"`
+	Type           string       `json:"type"`
+	Phase          string       `json:"phase,omitempty"`
+	DeletionPolicy string       `json:"deletionPolicy,omitempty"`
+	Stages         []claimStage `json:"stages,omitempty"`
+}
+
+// claimStage is what one stage reads from a claim: `reads` is production,
+// productionReadOnly, own or nothing, and `shared` is what was asked for.
+type claimStage struct {
+	Environment  string `json:"environment"`
+	Reads        string `json:"reads"`
+	Shared       bool   `json:"shared"`
+	HasOwn       bool   `json:"hasOwn"`
+	InstanceName string `json:"instanceName,omitempty"`
+	Idle         bool   `json:"idle,omitempty"`
+	Removed      bool   `json:"removed,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	Message      string `json:"message,omitempty"`
+}
+
+func (c *client) projectClaims(ctx context.Context, project string) ([]claim, error) {
+	answer := &list[claim]{}
+	err := c.do(ctx, "listing what is attached to "+project,
+		http.MethodGet, "/claims", url.Values{"project": {project}}, nil, answer)
+	return answer.Items, err
+}
+
+// setClaimStage says whether a stage shares production's resource.
+func (c *client) setClaimStage(ctx context.Context, name, environment string, shared bool) (*claim, error) {
+	answer := &claim{}
+	return answer, c.do(ctx, "changing what "+environment+" reads from "+name,
+		http.MethodPut, "/claims/"+name+"/stages/"+environment, nil, map[string]bool{"shared": shared}, answer)
+}
+
+// deleteClaimStage destroys a stage's own resource.
+func (c *client) deleteClaimStage(ctx context.Context, name, environment string) (*claim, error) {
+	answer := &claim{}
+	return answer, c.do(ctx, "deleting what "+environment+" had of its own from "+name,
+		http.MethodDelete, "/claims/"+name+"/stages/"+environment, nil, nil, answer)
+}
+
 // pauseEnvironment asks the platform to take a preview off the air.
 func (c *client) pauseEnvironment(ctx context.Context, name string) (*paused, error) {
 	answer := &paused{}

@@ -1,4 +1,4 @@
-import type { Claim, Condition } from "./api";
+import type { Claim, ClaimStage, Condition } from "./api";
 import { effectiveProjectRole, projectAtLeast, type Caller } from "./policy";
 import { conditionSeverity } from "./status";
 
@@ -399,4 +399,61 @@ export function claimDeletionWarning(claim: Claim): string {
   return claim.deletionPolicy === DESTRUCTIVE_POLICY
     ? `This claim's policy is Delete: the ${claim.type} database and ALL ITS DATA are destroyed at ${claim.connection}. Preview branches and the binding secrets go too. There is no undo.`
     : `This claim's policy is Retain: the ${claim.type} database and its data are kept at ${claim.connection}, but the platform forgets it — preview branches and the binding secrets are removed, and environments referencing it will fail to deploy until the variable is removed.`;
+}
+
+/** What a claim's resource is called in a sentence. */
+export function claimResource(claim: Pick<Claim, "type">): string {
+  switch (claim.type) {
+    case "postgres":
+      return "database";
+    case "redis":
+      return "cache";
+    case "objectStore":
+      return "bucket";
+    case "volume":
+      return "volume";
+    case "inngest":
+      return "Inngest environment";
+    default:
+      return "resource";
+  }
+}
+
+/** What one stage reads from a claim, as a statement of fact. */
+export function claimStageSentence(claim: Pick<Claim, "type">, stage: ClaimStage): string {
+  const resource = claimResource(claim);
+  if (stage.removed) return `is no longer a stage, and the ${resource} it had is kept`;
+  switch (stage.reads) {
+    case "production":
+      return stage.shared
+        ? `shares production's ${resource}`
+        : `reads production's ${resource} until its own is ready`;
+    case "productionReadOnly":
+      return `reads production's ${resource} and cannot change it`;
+    case "own":
+      return stage.shared ? `is moving to production's ${resource}` : `has its own ${resource}`;
+    default:
+      return `has no ${resource} yet`;
+  }
+}
+
+/** The types whose stage resources the platform does not back up. */
+export function stageIsNotBackedUp(claim: Pick<Claim, "type">, stage: ClaimStage): boolean {
+  return claim.type === "postgres" && stage.hasOwn;
+}
+
+/** What the provider says the data one environment reads derives from. A
+ * stage on its own resource carries that resource's answer: saying
+ * "production" there would describe data it cannot reach. */
+export function claimProvenanceIn(claim: Claim, environment: string): string {
+  const stage = claim.stages?.find((entry) => entry.environment === environment);
+  if (stage?.reads === "own") return stage.dataProvenance ?? "";
+  return claim.dataProvenance ?? "";
+}
+
+/** Where the data one environment reads is, by the same rule. */
+export function claimResidencyIn(claim: Claim, environment: string): string {
+  const stage = claim.stages?.find((entry) => entry.environment === environment);
+  if (stage?.reads === "own") return stage.residency ?? "";
+  return claim.residency ?? "";
 }

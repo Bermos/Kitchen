@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -133,6 +134,12 @@ type ClaimType struct {
 	// Empty for every type whose answer is the same through every provider,
 	// which is every other row.
 	HoldsDataProviders []string
+
+	// StageOwned says a promotion stage gets a resource of its own from a
+	// claim of this type rather than production's. It is false for the two
+	// types with nothing to separate: an OAuth client holds no data, and a
+	// service binding is already resolved per class of environment.
+	StageOwned bool
 }
 
 // TakesConnection reports whether a claim of this type names a Connection.
@@ -159,10 +166,10 @@ func (t ClaimType) HoldsDataVia(provider string) bool {
 // registration in the reconciler and the API; the tests on each of those
 // refuse a row without its registration and a registration without its row.
 var ClaimTypes = []ClaimType{
-	{Name: ClaimTypePostgres, Capability: CapabilityDatabase, Resource: "database", HoldsData: true},
+	{Name: ClaimTypePostgres, Capability: CapabilityDatabase, Resource: "database", HoldsData: true, StageOwned: true},
 	{Name: ClaimTypeOIDCClient, Resource: "OAuth client"},
-	{Name: ClaimTypeObjectStore, Capability: CapabilityObjectStore, Resource: "bucket", HoldsData: true},
-	{Name: ClaimTypeVolume, Resource: "volume", HoldsData: true},
+	{Name: ClaimTypeObjectStore, Capability: CapabilityObjectStore, Resource: "bucket", HoldsData: true, StageOwned: true},
+	{Name: ClaimTypeVolume, Resource: "volume", HoldsData: true, StageOwned: true},
 	// An Inngest app holds nothing at a provider the platform is merely
 	// borrowing: at Inngest Cloud the event history and the function runs
 	// live under the account's own retention, the keys are the account's,
@@ -182,8 +189,9 @@ var ClaimTypes = []ClaimType{
 	{
 		Name: ClaimTypeInngest, Capability: CapabilityBackgroundJobs, Resource: "Inngest app",
 		HoldsDataProviders: []string{ProviderInngestSelfHosted},
+		StageOwned:         true,
 	},
-	{Name: ClaimTypeRedis, Capability: CapabilityCache, Resource: "cache", HoldsData: true},
+	{Name: ClaimTypeRedis, Capability: CapabilityCache, Resource: "cache", HoldsData: true, StageOwned: true},
 	// A service binding holds no data of its own: what it provisions is an
 	// address, and the data behind it is the *provider's*, kept by the
 	// provider's own claims under the provider's own policies. So deleting
@@ -334,6 +342,27 @@ type ResourceClaimSpec struct {
 	// recovery was wrong after the original is gone.
 	// +optional
 	PromotedRecovery string `json:"promotedRecovery,omitempty"`
+
+	// SharedWithStages names the stage Environments that read production's
+	// resource. A stage that is not named gets one of its own, empty, which
+	// is the default because a stage is where a migration or a test run is
+	// tried before production sees it.
+	//
+	// The operator adds to this list in two cases, both so that an
+	// environment keeps the data it already reads: a stage that existed
+	// before stages had resources of their own, and a production environment
+	// a change of pipeline has just made a stage.
+	// +optional
+	// +listType=set
+	SharedWithStages []string `json:"sharedWithStages,omitempty"`
+
+	// DiscardStages names the stages whose own resource is to be destroyed.
+	// It is a request the operator carries out and then removes from the
+	// list, and it is ignored for a stage that is reading the resource: that
+	// stage is set to share production's first.
+	// +optional
+	// +listType=set
+	DiscardStages []string `json:"discardStages,omitempty"`
 }
 
 // ClaimRecoveryRequest asks for one point-in-time recovery of the claim's
@@ -1174,6 +1203,121 @@ type ClaimBranch struct {
 	Idle bool `json:"idle,omitempty"`
 }
 
+// Why a stage's own resource is not ready yet.
+const (
+	// ClaimStageProvisioning is a resource the provider is still creating.
+	ClaimStageProvisioning = "Provisioning"
+	// ClaimStageFailed is one the provider refused or could not create.
+	ClaimStageFailed = "ProvisionFailed"
+	// ClaimStageUnavailable is one that somebody has to create at the
+	// provider first, so the stage runs without it until they have.
+	ClaimStageUnavailable = "Unavailable"
+)
+
+// ClaimStage is what one stage Environment gets from the claim: the record of
+// its own resource, and whether that is what it reads.
+//
+// The record outlives the reading. A stage set to share production's again,
+// one that left the pipeline, and one whose Environment is gone all keep their
+// resource here until somebody discards it by name.
+type ClaimStage struct {
+	// Environment is the stage Environment.
+	Environment string `json:"environment"`
+
+	// Shared says the stage reads production's resource at the moment:
+	// because the claim names it in spec.sharedWithStages, or because its own
+	// is still being created and it has not been moved over yet.
+	// +optional
+	Shared bool `json:"shared,omitempty"`
+
+	// InstanceID and InstanceName are the provider's identifier and name for
+	// the stage's own resource, as on the claim itself. Empty until there is
+	// one.
+	// +optional
+	InstanceID string `json:"instanceID,omitempty"`
+	// +optional
+	InstanceName string `json:"instanceName,omitempty"`
+
+	// SecretName is the stage's binding Secret in the project namespace.
+	// +optional
+	SecretName string `json:"secretName,omitempty"`
+
+	// VolumeClaimName is the stage's PersistentVolumeClaim, and
+	// PersistentVolume the volume behind it once it is bound. Set on a
+	// volume claim, which has no binding Secret.
+	// +optional
+	VolumeClaimName string `json:"volumeClaimName,omitempty"`
+	// +optional
+	PersistentVolume string `json:"persistentVolume,omitempty"`
+
+	// Provenance is what the stage's own data derives from. It starts empty
+	// and is never copied from production, so it is synthetic.
+	// +kubebuilder:validation:Enum=production;masked;synthetic
+	// +optional
+	Provenance string `json:"provenance,omitempty"`
+
+	// Residency is where the provider reported the stage's resource to be.
+	// +optional
+	Residency string `json:"residency,omitempty"`
+
+	// Idle says the stage's own resource is parked: the stage is idle, or it
+	// is not reading the resource.
+	// +optional
+	Idle bool `json:"idle,omitempty"`
+
+	// Removed says the environment is no longer a stage of the project — it
+	// was deleted, or became production — and its resource is still here
+	// because nobody has discarded it.
+	// +optional
+	Removed bool `json:"removed,omitempty"`
+
+	// Reason and Message say why the stage's own resource is not ready, in
+	// the provider's words. Empty once it is.
+	// +kubebuilder:validation:Enum=Provisioning;ProvisionFailed;Unavailable
+	// +optional
+	Reason string `json:"reason,omitempty"`
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// Exists reports whether the stage has a resource of its own, whether or not
+// it is reading it.
+func (s ClaimStage) Exists() bool {
+	return s.InstanceID != "" || s.VolumeClaimName != ""
+}
+
+// SharesWithStage reports whether the claim asks for this stage to read
+// production's resource.
+func (c *ResourceClaim) SharesWithStage(environment string) bool {
+	return slices.Contains(c.Spec.SharedWithStages, environment)
+}
+
+// Stage is the record of one stage's own resource, and nil when the claim has
+// none for it.
+func (c *ResourceClaim) Stage(environment string) *ClaimStage {
+	for i := range c.Status.Stages {
+		if c.Status.Stages[i].Environment == environment {
+			return &c.Status.Stages[i]
+		}
+	}
+	return nil
+}
+
+// StageReadsProduction reports whether this stage reads production's resource
+// now. It is the one answer the workload, the policy engine and the API act
+// on.
+//
+// A claim no reconcile has settled yet was bound by an operator that gave
+// every stage production's, and answers what that operator did.
+func (c *ResourceClaim) StageReadsProduction(environment string) bool {
+	claimType, known := c.Type()
+	if !known || !claimType.StageOwned || !c.Status.StagesSettled || c.SharesWithStage(environment) {
+		return true
+	}
+	stage := c.Stage(environment)
+	return stage != nil && stage.Shared
+}
+
 // ClaimObjectStoreStatus is where an objectStore claim's bucket is reached,
 // as the two addresses the binding Secret carries.
 //
@@ -1509,6 +1653,19 @@ type ResourceClaimStatus struct {
 	// Environments, torn down with them.
 	// +optional
 	Branches []ClaimBranch `json:"branches,omitempty"`
+
+	// Stages are the project's stage Environments as this claim serves them:
+	// which read production's resource, and which have one of their own.
+	// +optional
+	// +listType=map
+	// +listMapKey=environment
+	Stages []ClaimStage `json:"stages,omitempty"`
+
+	// StagesSettled says the stages that existed before stages had resources
+	// of their own have been written into spec.sharedWithStages. Until it is
+	// set every stage reads production's, as it did before.
+	// +optional
+	StagesSettled bool `json:"stagesSettled,omitempty"`
 
 	// DataProvenance is the provider's declaration of what the provisioned
 	// data derives from: production, masked or synthetic. Empty means the

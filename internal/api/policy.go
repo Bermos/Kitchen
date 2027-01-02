@@ -1055,6 +1055,15 @@ func (s *Server) routes() []route {
 		{"GET /api/v1/claims/{name}", s.getClaim, onProject(access.ProjectViewer, ofClaim, "reading a resource claim")},
 		{"DELETE /api/v1/claims/{name}", s.deleteClaim,
 			onProject(access.ProjectDeveloper, ofClaim, "deleting a resource claim")},
+		// Which of the project's stages read production's resource rather than
+		// one of their own. Both directions are the developer's, like the
+		// claim: neither destroys anything, and a stage moved by mistake goes
+		// back to what it read. Destroying what a stage left behind is not
+		// undoable, so it is the admin's.
+		{"PUT /api/v1/claims/{name}/stages/{environment}", s.putClaimStage,
+			onProject(access.ProjectDeveloper, ofClaim, "changing what a stage reads from a claim")},
+		{"DELETE /api/v1/claims/{name}/stages/{environment}", s.deleteClaimStage,
+			onProject(access.ProjectAdmin, ofClaim, "deleting a stage's own resource")},
 		// Asking again for a binding another project refused (#495). It is
 		// the consumer's own developers' write and the same bar that wrote
 		// the claim: it changes nothing but whose turn it is, and the answer

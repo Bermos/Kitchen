@@ -252,6 +252,8 @@ export type Route =
   | "POST /api/v1/claims"
   | "GET /api/v1/claims/{name}"
   | "DELETE /api/v1/claims/{name}"
+  | "PUT /api/v1/claims/{name}/stages/{environment}"
+  | "DELETE /api/v1/claims/{name}/stages/{environment}"
   | "POST /api/v1/claims/{name}/request"
   | "GET /api/v1/claims/{name}/recoveries"
   | "POST /api/v1/claims/{name}/recoveries"
@@ -439,6 +441,8 @@ export const POLICY: Readonly<Record<Route, Requirement>> = {
   "POST /api/v1/claims": { kind: "projectRole", role: "developer", doing: "claiming a resource" },
   "GET /api/v1/claims/{name}": { kind: "projectRole", role: "viewer", doing: "reading a resource claim" },
   "DELETE /api/v1/claims/{name}": { kind: "projectRole", role: "developer", doing: "deleting a resource claim" },
+  "PUT /api/v1/claims/{name}/stages/{environment}": { kind: "projectRole", role: "developer", doing: "changing what a stage reads from a claim" },
+  "DELETE /api/v1/claims/{name}/stages/{environment}": { kind: "projectRole", role: "admin", doing: "deleting a stage's own resource" },
   "POST /api/v1/claims/{name}/request": { kind: "projectRole", role: "developer", doing: "asking again to bind an offering" },
   "GET /api/v1/claims/{name}/recoveries": { kind: "projectRole", role: "viewer", doing: "reading what a claim can be recovered to" },
   "POST /api/v1/claims/{name}/recoveries": { kind: "projectRole", role: "developer", doing: "recovering a claim to a point in time" },

@@ -1898,6 +1898,10 @@ type claimView struct {
 	PreviewMode   string `json:"previewMode,omitempty"`
 	PreviewReason string `json:"previewReason,omitempty"`
 	PreviewChoice string `json:"previewChoice,omitempty"`
+	// Stages is what each stage of the project reads from this claim:
+	// production's resource or one of its own. Absent when the project has
+	// no stages, or the type gives them nothing of their own.
+	Stages []claimStageView `json:"stages,omitempty"`
 	// KeepsPodsRunning and ForcesRecreate are the provider's declarations
 	// of what the binding does to the workload that reads it: no
 	// environment reading the claim idles to zero, and the workload is
@@ -1999,6 +2003,7 @@ func newClaimView(claim *kitchenv1alpha1.ResourceClaim) claimView {
 		PreviewMode:      claim.Status.PreviewMode,
 		PreviewReason:    claim.Status.PreviewReason,
 		PreviewChoice:    claim.PreviewChoice(),
+		Stages:           claimStageViews(claim),
 		KeepsPodsRunning: claim.Status.KeepsPodsRunning,
 		CanIdle:          claim.Status.CanIdle,
 		IdleReason:       claim.Status.IdleReason,

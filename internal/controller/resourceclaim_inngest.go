@@ -34,6 +34,7 @@ import (
 	kitchenv1alpha1 "github.com/Bermos/Kitchen/api/v1alpha1"
 	"github.com/Bermos/Kitchen/internal/provider/database"
 	"github.com/Bermos/Kitchen/internal/provider/inngest"
+	"github.com/Bermos/Kitchen/internal/provider/naming"
 )
 
 // The inngest half of the ResourceClaim reconciler: durable background work
@@ -207,6 +208,8 @@ func (inngestContract) reconcile(
 	}
 	branchErr := r.reconcileBranches(ctx, claim, project.Name, r.inngestBrancher(claim, provisioner, requirements),
 		appNS, conn.Spec.Provider, mode.Isolated())
+	stageErr := r.reconcileStages(ctx, claim, r.inngestStager(claim, provisioner, requirements), appNS,
+		conn.Spec.Provider)
 
 	r.reportInngestApp(ctx, claim, provisioner, instance.Environment, cfg.App)
 	reportConnectWorkers(claim, cfg.Mode)
@@ -224,7 +227,7 @@ func (inngestContract) reconcile(
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	if branchErr != nil {
+	if branchErr != nil || stageErr != nil {
 		return ctrl.Result{RequeueAfter: claimRequeueDelay}, nil
 	}
 	log.Info("reconciled resource claim", "claim", claim.Name, "secret", claim.Status.SecretName)
@@ -265,6 +268,10 @@ func (inngestContract) finalize(
 		if err := r.deleteBranch(ctx, claim, brancher, appNS, branch); err != nil {
 			return err
 		}
+	}
+	if err := r.finalizeStages(ctx, claim,
+		r.inngestStager(claim, provisioner, inngest.Requirements{}), appNS); err != nil {
+		return err
 	}
 	if err := r.releaseEnvironments(ctx, claim); err != nil {
 		return err
@@ -457,7 +464,7 @@ func reportConnectWorkers(claim *kitchenv1alpha1.ResourceClaim, mode string) {
 				"answers with a login page, so a protected preview wants connect")
 		return
 	}
-	environments := 1 + len(claim.Status.Branches)
+	environments := 1 + len(claim.Status.Branches) + len(claim.Status.Stages)
 	setClaimCondition(claim, condConnectWorkers, metav1.ConditionTrue, "Counted",
 		fmt.Sprintf("%d environment(s) of this project read the binding, and every running pod of the process "+
 			"holding the connect worker is one of the account's concurrent worker connections — 3 on Inngest's "+
@@ -593,4 +600,48 @@ func (i inngestBranchOps) idler() claimIdler {
 		return nil
 	}
 	return branchIdler{idle: idling.IdleBranch, wake: idling.WakeBranch}
+}
+
+// inngestStager is an Inngest provisioner as the stage machinery sees it.
+//
+// Self-hosted, a stage gets a server of its own. At Inngest Cloud it gets the
+// Inngest environment named after it, with that environment's own keys — not
+// one of the branch environments previews use, which share one set of keys and
+// are archived after three quiet days. The API cannot create such an
+// environment, so somebody does, and the stage runs without the keys until
+// then.
+func (r *ResourceClaimReconciler) inngestStager(
+	claim *kitchenv1alpha1.ResourceClaim,
+	provisioner inngest.Provisioner,
+	requirements inngest.Requirements,
+) claimStager {
+	if provisioner == nil {
+		return claimStager{}
+	}
+	stager := claimStager{idler: inngestBranchOps{Provisioner: provisioner}.idler()}
+	deprovisioner, runsServers := provisioner.(inngest.Deprovisioner)
+	if runsServers {
+		stager.deprovision, stager.retain = deprovisioner.Deprovision, deprovisioner.Retain
+	}
+	stager.byHand = !runsServers
+	stager.provision = func(
+		ctx context.Context, env *kitchenv1alpha1.Environment, res naming.Resource,
+	) (claimStageResult, error) {
+		own := requirements
+		own.Environment = env.Name
+		own.ServeURL = ""
+		if own.Mode == kitchenv1alpha1.InngestModeServe {
+			own.ServeURL = joinServeURL(env.Status.URL, claim.Inngest().ServePath)
+		}
+		instance, err := provisioner.Provision(ctx, res, own)
+		if err != nil {
+			if stager.byHand {
+				err = fmt.Errorf("this stage reads the Inngest environment named %q, with its own event key. "+
+					"Create both in the Inngest dashboard, or have the stage share production's: %w", env.Name, err)
+			}
+			return claimStageResult{}, err
+		}
+		return claimStageResult{ID: instance.ID, Name: instance.Name, Data: instance.Binding.SecretData()}, nil
+	}
+	return stager
 }

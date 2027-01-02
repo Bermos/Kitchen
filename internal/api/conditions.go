@@ -147,8 +147,13 @@ var conditionSeverities = map[conditionStatement]conditionSeverity{
 	// would be the platform reporting good manners as a failure, and the
 	// claim itself is `PendingApproval`, which the dashboard already draws as
 	// information.
-	{controller.ConditionClaimsBound, controller.ReasonNotAdmittedHere}:  severityInfo,
-	{controller.ConditionClaimsBound, controller.ReasonAwaitingApproval}: severityInfo,
+	// A stage without a claim's resource is somebody's turn to act, and the
+	// message says where; a stage whose resource is on its way is not late.
+	{controller.ConditionClaimsBound, controller.ReasonNothingForStage}:   severityWarning,
+	{controller.ConditionStagesReady, controller.ReasonStageUnavailable}:  severityWarning,
+	{controller.ConditionStagesReady, controller.ReasonStageProvisioning}: severityInfo,
+	{controller.ConditionClaimsBound, controller.ReasonNotAdmittedHere}:   severityInfo,
+	{controller.ConditionClaimsBound, controller.ReasonAwaitingApproval}:  severityInfo,
 
 	// Growing one of the platform's own volumes (#533), in its four
 	// endings. None of them is a broken platform and one of them is not a

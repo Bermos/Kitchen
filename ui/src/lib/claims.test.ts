@@ -6,6 +6,8 @@ import {
   claimCertificateBadge,
   claimDeletionOutcome,
   claimDeletionWarning,
+  claimProvenanceIn,
+  claimStageSentence,
   deletionGatedByName,
   destroysData,
   destroysDataRefusal,
@@ -13,7 +15,7 @@ import {
   mayPromoteRecovery,
   promoteRefusal,
 } from "./claims";
-import type { Claim } from "./api";
+import type { Claim, ClaimStage } from "./api";
 import type { Caller } from "./policy";
 
 // The one escalation on the claims surface (#320): `deletionPolicy: Delete`
@@ -303,5 +305,36 @@ describe("what a binding is waiting for", () => {
         service: { project: "pricing", offering: "pricing-api", bindings: [] },
       }),
     ).toBe("");
+  });
+});
+
+describe("what a stage reads", () => {
+  const stage = (over: Partial<ClaimStage>): ClaimStage => ({
+    environment: "shop-staging",
+    reads: "production",
+    shared: true,
+    hasOwn: false,
+    ...over,
+  });
+  const say = (over: Partial<ClaimStage>) => claimStageSentence({ type: "postgres" }, stage(over));
+
+  it("is said as what is true now, not as what was asked for", () => {
+    expect(say({})).toBe("shares production's database");
+    expect(say({ shared: false })).toBe("reads production's database until its own is ready");
+    expect(say({ shared: false, reads: "own", hasOwn: true })).toBe("has its own database");
+    expect(say({ shared: false, reads: "nothing" })).toBe("has no database yet");
+  });
+
+  it("does not call a stage's own data production's", () => {
+    const claim = {
+      name: "shop-db",
+      type: "postgres",
+      dataProvenance: "production",
+      stages: [stage({ reads: "own", hasOwn: true, shared: false, dataProvenance: "synthetic" })],
+    } as Claim;
+    expect(claimProvenanceIn(claim, "shop-staging")).toBe("synthetic");
+    expect(claimProvenanceIn(claim, "shop-production")).toBe("production");
+    claim.stages![0]!.reads = "production";
+    expect(claimProvenanceIn(claim, "shop-staging")).toBe("production");
   });
 });

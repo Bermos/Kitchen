@@ -1712,6 +1712,79 @@ nothing (`none`) parks nothing whatever its provider can do: there is no
 resource of the preview's own, and an idle preview must never be able to take
 production's down.
 
+### What a stage gets
+
+A stage of the project's promotion pipeline gets **a resource of its own** from
+a claim: a second database, cache, bucket, volume or Inngest environment, made
+the way production's is rather than the way a preview's copy is. It starts
+empty, with the same version, extensions and size. It follows the claim's
+`deletionPolicy`, and its binding is kept up to date like production's.
+
+`sharedWithStages` on the claim names the exceptions: the stages that read
+production's resource instead. It can be given when the claim is created, and
+changed for one stage at a time afterwards:
+
+```
+PUT /claims/shop-db/stages/shop-staging
+{"shared": false}
+```
+
+`shared` is required. The answer is the claim, `202`; `200` when nothing was to
+change. Giving a stage its own keeps it on production's until the new resource
+is ready, and then restarts it there. Going back to sharing restarts it on
+production's and **keeps** the resource it had, which is what it returns to if
+it stops sharing again. Every change is in the audit log. It answers `409`
+while the platform has not yet worked out what the stages of a claim read,
+which is a moment after an upgrade or a create.
+
+| Type | A stage's own |
+|---|---|
+| `postgres` on CloudNativePG | its own cluster |
+| `postgres` on Neon | its own Neon project, holding none of production's rows |
+| `redis` | its own instance, or its own logical database at an external server |
+| `objectStore` | its own bucket and credential |
+| `volume`, provisioned | its own volume, empty |
+| `volume`, bound to existing storage | the same volume read-only, or none where only one pod can attach it |
+| `inngest`, self-hosted | its own server |
+| `inngest`, Inngest Cloud | the Inngest environment named after the stage, with keys of its own. Inngest has no way to create one for you, so until it exists the stage runs without keys and the claim says so |
+| `oidcClient`, `service` | nothing: the sign-in client is shared, and a binding reaches what the provider's owners decided |
+
+**A claim that existed before stages had resources of their own** keeps every
+stage it had on production's: the upgrade writes them into `sharedWithStages`,
+nothing restarts, and each is moved by the same call when somebody decides to.
+
+A claim answers `stages`, one entry for each stage:
+
+```json
+{"environment": "shop-staging", "reads": "production", "shared": false,
+ "hasOwn": false, "reason": "Provisioning", "message": "the database is being created"}
+```
+
+`reads` is what the stage reads now — `production`, `productionReadOnly`, `own`
+or `nothing` — and `shared` is what was asked for, so the two differ while a
+stage is being moved. `hasOwn` says it has a resource of its own whether or not
+it reads it, `instanceName` what the provider calls it, and `dataProvenance`
+and `residency` are the provider's declarations about that resource rather than
+production's. The claim's `StagesReady` condition says whether they all are.
+
+A stage's resource is never removed because the stage left the pipeline, was
+deleted, or went back to sharing. `DELETE /claims/{name}/stages/{environment}`
+is what destroys it, with its data; until then the entry stays, with
+`removed: true` once the environment is no longer a stage. It needs `admin` and answers `202`, or
+`409` while the stage still reads it.
+
+Production always reads the claim's own resource, so the pipeline cannot
+quietly change which data that is:
+
+- A production environment that becomes a stage is added to
+  `sharedWithStages`, and keeps reading what it read.
+- A pipeline that would make a stage with its own data the production
+  environment is refused with `409`, naming the claims. Have the stage share
+  production's from each of them first.
+
+The platform does not back up a stage's own database, and recovery to an
+earlier moment covers production's alone.
+
 ### What a volume claim could bind
 
 `GET /claim-volumes` answers what is actually in the cluster, for the moment
