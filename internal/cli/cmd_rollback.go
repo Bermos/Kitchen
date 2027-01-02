@@ -287,6 +287,9 @@ func variableDetail(v variableChange) string {
 		if v.PreviewOnly {
 			return "only the preview override differs"
 		}
+		if len(v.OnlyIn) > 0 {
+			return "only the value for " + strings.Join(v.OnlyIn, ", ") + " differs"
+		}
 		if v.Source != v.AgainstSource {
 			return source(v.AgainstSource) + " → " + source(v.Source)
 		}

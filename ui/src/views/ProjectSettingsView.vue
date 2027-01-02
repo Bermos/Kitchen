@@ -99,6 +99,7 @@ const { data, error, loading, refresh } = useAsync(async () => {
   const mine = new Set(environments.map((environment) => environment.name));
   return {
     project,
+    environments,
     builds,
     claims: claims.filter((claim) => claim.project === project.name),
     bindings: claims.filter((claim) => claim.type === "service"),
@@ -109,6 +110,15 @@ watch(name, () => void refresh());
 
 const project = computed(() => data.value?.project);
 const claims = computed(() => data.value?.claims ?? []);
+// The environments a variable can have a value of its own in: every one that
+// is not a preview, and the ones the pipeline names that nothing has deployed
+// into yet — which is when a staging database has to be set.
+const durableEnvironments = computed(() => [
+  ...new Set([
+    ...(data.value?.environments ?? []).filter((env) => env.type !== "preview").map((env) => env.name),
+    ...(project.value?.promotionStages ?? []).map((stage) => stage.environment),
+  ]),
+]);
 // Every service claim in view, which is how the offerings pane says who binds
 // to each of this project's offerings.
 const bindings = computed(() => data.value?.bindings ?? []);
@@ -1235,6 +1245,8 @@ async function deleteProject() {
           :project="project.name"
           :role="project.role"
           :env="project.env"
+          :environments="durableEnvironments"
+          :claims="claims.map((claim) => claim.name)"
           @saved="refresh"
         />
         <ProjectFilesPanel

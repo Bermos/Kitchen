@@ -948,6 +948,9 @@ spec:
   env:                                  # env vars with per-environment-type overlay
     - name: DATABASE_URL
       fromResourceClaim: { name: shop-db, key: url }   # injected by claim binding
+      environments:                     # what it is in one named environment
+        - name: shop-staging            # instead: value, secretRef or
+          fromResourceClaim: { name: shop-staging-db, key: url }   # fromResourceClaim
     - name: PUBLIC_API_BASE
       value: https://api.example.com
       previewValue: https://api-staging.example.com    # previews get this instead
@@ -1146,6 +1149,17 @@ there for the application — `kitchen-project-secrets` and
 `kitchen-project-files` — and everything without the prefix is unaffected: a
 claim's binding, a Secret an external operator syncs in, a Secret somebody
 created for this project.
+
+An `env` entry's `environments` replaces the whole source in the durable
+environments it names, and previews are not among them. It is keyed on the
+Environment rather than on the pipeline stage, because an environment taken
+out of the pipeline keeps running and would otherwise fall back to what
+production reads. The entries are frozen into the Release with everything
+else, so one Release carries every environment's — and an Environment refuses
+to move onto a Release cut before a value the project now sets for it
+(`Ready=False`, reason `EnvironmentValueMissing`), which is a rollback that
+would otherwise put staging on production's database. The Release it already
+runs is left alone until the next deploy.
 
 **A project's name becomes a hostname, so some names are not a project's to
 take.** The name has to work as a DNS label of at most 46 characters — every

@@ -97,7 +97,8 @@ func newEnvListCommand(r *Runtime) *cobra.Command {
 List the project's environment variables.
 
 Each one says whether it has a value (set), whether it has a different one in
-previews (previewSet), or which Secret or resource claim it reads instead.
+previews (previewSet), which Secret or resource claim it reads instead, and
+which environments have a value of their own (environments).
 
 --values asks for the literals as well. It is a separate request, to a route
 that wants developer where this one wants viewer, and where the installation
@@ -162,6 +163,7 @@ func newEnvSetCommand(r *Runtime) *cobra.Command {
 		fromSecret []string
 		fromClaim  []string
 		fromFile   string
+		inEnv      string
 	)
 
 	cmd := &cobra.Command{
@@ -181,12 +183,18 @@ nothing here has to read a value in order to change a different variable.
   kitchen env set --from-claim DATABASE_URL=shop-db:url
   kitchen env set --from-file .env
 
+--environment sets what one environment reads instead, and leaves what every
+other one reads alone. It takes an environment's name as "kitchen environments"
+prints it, or one the pipeline names that nothing has deployed into yet:
+
+  kitchen env set --environment shop-staging --from-claim DATABASE_URL=shop-staging-db:url
+
 A name with no value clears it: "kitchen env set LOG_LEVEL=" leaves the
 variable in place with nothing in it.`),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
 			return setEnv(commandContext(cmd), r, envWrites{
 				assignments: args, previews: previews,
-				secrets: fromSecret, claims: fromClaim, file: fromFile,
+				secrets: fromSecret, claims: fromClaim, file: fromFile, environment: inEnv,
 			})
 		}),
 	}
@@ -200,6 +208,8 @@ variable in place with nothing in it.`),
 		"NAME=claim:key — point a variable at a resource claim's binding, repeatable")
 	flags.StringVar(&fromFile, "from-file", "",
 		"read NAME=VALUE lines from a file, - for stdin. Blank lines and # comments are skipped")
+	flags.StringVar(&inEnv, "environment", "",
+		"set what this one environment reads, rather than the variable every environment shares")
 
 	return describe(cmd, meta{
 		Calls:  []string{"GET /api/v1/projects/{name}", "PATCH /api/v1/projects/{name}/env"},
@@ -210,13 +220,18 @@ variable in place with nothing in it.`),
 			{"Set one, with a different value in previews",
 				"kitchen env set API_URL=https://api.example.com --preview API_URL=https://api.invalid --json"},
 			{"Read a whole file of them", "kitchen env set --from-file .env --json"},
+			{"Give staging a database of its own",
+				"kitchen env set --environment shop-staging --from-claim DATABASE_URL=shop-staging-db:url --json"},
 			{"Point one at a Secret", "kitchen env set --from-secret API_KEY=kitchen-project-secrets:shop-api-key --json"},
 		},
 	})
 }
 
 func newEnvRemoveCommand(r *Runtime) *cobra.Command {
-	var yes bool
+	var (
+		yes   bool
+		inEnv string
+	)
 
 	cmd := &cobra.Command{
 		Use:     "rm NAME [NAME ...]",
@@ -228,13 +243,18 @@ Remove environment variables from the project.
 Removing one drops whatever it held; "kitchen env list --values" is how to see
 what that is first, and it is a removal either way. A name the project does not
 have is a failure rather than a silent success, so a typo cannot read as a
-removal.`),
+removal.
+
+--environment removes only what that one environment reads, which puts it back
+on the value every other environment gets.`),
 		Args: cobra.MinimumNArgs(1),
 		RunE: run(func(cmd *cobra.Command, args []string) error {
-			return removeEnv(commandContext(cmd), r, args, yes)
+			return removeEnv(commandContext(cmd), r, args, inEnv, yes)
 		}),
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "do not ask first")
+	cmd.Flags().StringVar(&inEnv, "environment", "",
+		"remove only this environment's own value, leaving the variable in place")
 
 	return describe(cmd, meta{
 		Calls:  []string{"GET /api/v1/projects/{name}", "PATCH /api/v1/projects/{name}/env"},
@@ -253,6 +273,7 @@ type envWrites struct {
 	secrets     []string
 	claims      []string
 	file        string
+	environment string
 }
 
 func setEnv(parent context.Context, r *Runtime, writes envWrites) error {
@@ -266,6 +287,11 @@ func setEnv(parent context.Context, r *Runtime, writes envWrites) error {
 	}
 	ctx, cancel := r.context(parent)
 	defer cancel()
+
+	if writes.environment != "" && len(writes.previews) > 0 {
+		return fail(codeUsage, "--preview and --environment do not go together").
+			withHint("previews share one value and are not named; set the two in two commands")
+	}
 
 	// changes is what this command is changing, by variable name. Everything
 	// else on the project is sent back by name alone.
@@ -332,11 +358,47 @@ func setEnv(parent context.Context, r *Runtime, writes envWrites) error {
 	if err != nil {
 		return err
 	}
+	if writes.environment != "" {
+		changes = inEnvironment(writes.environment, found.Env, changes)
+	}
 	updated, err := client.setEnv(ctx, name, mergeEnv(found.Env, changes))
 	if err != nil {
 		return err
 	}
 	return printEnv(r, updated)
+}
+
+// inEnvironment turns what was asked for into what one environment reads: each
+// variable goes back as it is, with that environment's entry replaced and every
+// other environment's kept by name.
+func inEnvironment(environment string, existing []envVar, changes map[string]*envVarWrite) map[string]*envVarWrite {
+	out := make(map[string]*envVarWrite, len(changes))
+	for name, change := range changes {
+		whole := envVarWrite{Name: name}
+		var entries []environmentEnvVarWrite
+		if at := slices.IndexFunc(existing, func(v envVar) bool { return v.Name == name }); at >= 0 {
+			whole = keepEnv(existing[at])
+			entries = keepEnvironments(existing[at], environment)
+		}
+		entries = append(entries, environmentEnvVarWrite{
+			Name: environment, Value: change.Value, FromSecret: change.FromSecret, FromClaim: change.FromClaim,
+		})
+		whole.Environments = &entries
+		out[name] = &whole
+	}
+	return out
+}
+
+// keepEnvironments is a variable's entries for every environment but one, by
+// name alone, which is what keeps each as the platform holds it.
+func keepEnvironments(variable envVar, except string) []environmentEnvVarWrite {
+	out := make([]environmentEnvVarWrite, 0, len(variable.Environments)+1)
+	for _, own := range variable.Environments {
+		if own.Name != except {
+			out = append(out, environmentEnvVarWrite{Name: own.Name})
+		}
+	}
+	return out
 }
 
 // referenceEnv reads the NAME=object:key form both reference flags take.
@@ -364,7 +426,7 @@ func referenceEnv(
 	return nil
 }
 
-func removeEnv(parent context.Context, r *Runtime, names []string, yes bool) error {
+func removeEnv(parent context.Context, r *Runtime, names []string, environment string, yes bool) error {
 	client, err := r.client()
 	if err != nil {
 		return err
@@ -387,11 +449,19 @@ func removeEnv(parent context.Context, r *Runtime, names []string, yes bool) err
 	}
 	kept := make([]envVarWrite, 0, len(found.Env))
 	for _, variable := range found.Env {
+		keep := keepEnv(variable)
 		if _, drop := removing[variable.Name]; drop {
-			delete(removing, variable.Name)
-			continue
+			if environment == "" {
+				delete(removing, variable.Name)
+				continue
+			}
+			entries := keepEnvironments(variable, environment)
+			if len(entries) < len(variable.Environments) {
+				delete(removing, variable.Name)
+			}
+			keep.Environments = &entries
 		}
-		kept = append(kept, keepEnv(variable))
+		kept = append(kept, keep)
 	}
 	if len(removing) > 0 {
 		missing := make([]string, 0, len(removing))
@@ -399,11 +469,19 @@ func removeEnv(parent context.Context, r *Runtime, names []string, yes bool) err
 			missing = append(missing, name)
 		}
 		slices.Sort(missing)
+		if environment != "" {
+			return failf(codeNotFound, "%s has no value of its own for %s", environment, strings.Join(missing, ", ")).
+				withHint("`kitchen env list` says which environments have one")
+		}
 		return failf(codeNotFound, "%s has no variable %s", project, strings.Join(missing, ", ")).
 			withHint("`kitchen env list` says what there is")
 	}
 
-	if err := confirm(r, fmt.Sprintf("Remove %s from %s?", strings.Join(names, ", "), project), yes); err != nil {
+	from := project
+	if environment != "" {
+		from = environment
+	}
+	if err := confirm(r, fmt.Sprintf("Remove %s from %s?", strings.Join(names, ", "), from), yes); err != nil {
 		return err
 	}
 
@@ -448,7 +526,8 @@ func mergeEnv(existing []envVar, changes map[string]*envVarWrite) []envVarWrite 
 
 // keepEnv is a variable sent back untouched: name alone keeps the literal value,
 // and the reference has to be restated because it is not a value the platform is
-// holding on this variable's behalf — it is what the variable *is*.
+// holding on this variable's behalf — it is what the variable *is*. Its
+// per-environment entries are kept by not being mentioned.
 func keepEnv(variable envVar) envVarWrite {
 	return envVarWrite{Name: variable.Name, FromSecret: variable.FromSecret, FromClaim: variable.FromClaim}
 }
@@ -522,6 +601,17 @@ func renderEnv(s tui.Styles, variables []envVar, values bool) string {
 			envSource(s, variable, values),
 			envPreview(s, variable, values),
 		})
+		// One environment's own value is a row under its variable: a column
+		// per environment would be mostly empty.
+		for _, own := range variable.Environments {
+			rows = append(rows, []string{
+				"  in " + own.Name,
+				envSource(s, envVar{
+					Set: own.Set, Value: own.Value, FromSecret: own.FromSecret, FromClaim: own.FromClaim,
+				}, values),
+				"",
+			})
+		}
 	}
 	return s.Table([]string{"NAME", "VALUE", "PREVIEW"}, rows)
 }

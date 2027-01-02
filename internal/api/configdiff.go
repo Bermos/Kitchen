@@ -17,8 +17,10 @@ limitations under the License.
 package api
 
 import (
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -97,6 +99,10 @@ type variableChangeView struct {
 	// runs with. Without it a preview-only edit reads on a production
 	// environment as a change to production, which it is not.
 	PreviewOnly bool `json:"previewOnly,omitempty"`
+	// OnlyIn names the environments the change is confined to, where the two
+	// releases agree about everybody else — for the reason PreviewOnly
+	// exists: a staging edit is not a change to production.
+	OnlyIn []string `json:"onlyIn,omitempty"`
 }
 
 // fieldChangeView is one runtime field that differs, with both values. These
@@ -275,6 +281,19 @@ func envRef(v kitchenv1alpha1.EnvVar) *keyRefView {
 	}
 }
 
+// environmentsDiffering names the environments whose own entry is not the same
+// in both, sorted.
+func environmentsDiffering(to, from kitchenv1alpha1.EnvVar) []string {
+	names := map[string]bool{}
+	for _, own := range slices.Concat(to.Environments, from.Environments) {
+		if to.HasEnvironment(own.Name) != from.HasEnvironment(own.Name) ||
+			!reflect.DeepEqual(to.ForEnvironment(own.Name), from.ForEnvironment(own.Name)) {
+			names[own.Name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
 // diffEnv compares two snapshots' variables by name.
 //
 // The comparison is over the whole EnvVar — literal, preview literal and both
@@ -320,8 +339,18 @@ func diffEnv(release, against []kitchenv1alpha1.EnvVar) []variableChangeView {
 				// Blanking the preview override on both sides leaves what
 				// every environment but a preview runs with. Equal there and
 				// the difference is a preview's alone.
-				to.PreviewValue, from.PreviewValue = "", ""
-				view.PreviewOnly = reflect.DeepEqual(to, from)
+				toShared, fromShared := to, from
+				toShared.PreviewValue, fromShared.PreviewValue = "", ""
+				view.PreviewOnly = reflect.DeepEqual(toShared, fromShared)
+				toShared, fromShared = to, from
+				toShared.Environments, fromShared.Environments = nil, nil
+				if reflect.DeepEqual(toShared, fromShared) {
+					view.OnlyIn = environmentsDiffering(to, from)
+					if len(view.OnlyIn) == 0 {
+						// The same entries in another order.
+						view.Change = changeUnchanged
+					}
+				}
 			}
 			view.Source, view.Ref = envSource(to), envRef(to)
 			view.AgainstSource, view.AgainstRef = envSource(from), envRef(from)

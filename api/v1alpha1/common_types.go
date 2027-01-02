@@ -49,7 +49,8 @@ type ResourceClaimKeySelector struct {
 
 // EnvVar is a single environment variable for an application. Exactly one of
 // Value, SecretRef, or FromResourceClaim should be set. PreviewValue, when set,
-// replaces Value in preview environments.
+// replaces Value in preview environments, and Environments replaces whichever
+// source is set in the durable environments it names.
 type EnvVar struct {
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
@@ -74,6 +75,71 @@ type EnvVar struct {
 	// Value taken from a ResourceClaim binding (e.g. a provisioned database URL).
 	// +optional
 	FromResourceClaim *ResourceClaimKeySelector `json:"fromResourceClaim,omitempty"`
+
+	// What this variable is in one named environment instead: a staging
+	// database where everything else reads production's. The whole source is
+	// replaced, so a literal may stand in for a claim and the reverse.
+	//
+	// Keyed on the Environment's name and not on the pipeline stage's: an
+	// environment taken out of the pipeline keeps running, and one that lost
+	// its entry with its stage would fall back to production's value.
+	//
+	// Previews are not named here — they come and go with their pull request,
+	// and PreviewValue and a claim's preview mode are what they get.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	Environments []EnvironmentEnvVar `json:"environments,omitempty"`
+}
+
+// EnvironmentEnvVar is a variable's source in one named environment. At most
+// one of Value, SecretRef, or FromResourceClaim should be set; none of them is
+// the empty string, set on purpose.
+type EnvironmentEnvVar struct {
+	// Name of the Environment.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Literal value.
+	// +optional
+	Value string `json:"value,omitempty"`
+
+	// Value taken from a Secret in the project's application namespace, under
+	// the same rule as the variable's own secretRef.
+	// +optional
+	SecretRef *SecretKeySelector `json:"secretRef,omitempty"`
+
+	// Value taken from a ResourceClaim binding.
+	// +optional
+	FromResourceClaim *ResourceClaimKeySelector `json:"fromResourceClaim,omitempty"`
+}
+
+// ForEnvironment is the variable as the named durable environment reads it:
+// its own entry where there is one, and the variable itself otherwise.
+func (v EnvVar) ForEnvironment(name string) EnvVar {
+	for _, own := range v.Environments {
+		if own.Name == name {
+			return EnvVar{
+				Name:              v.Name,
+				Value:             own.Value,
+				SecretRef:         own.SecretRef,
+				FromResourceClaim: own.FromResourceClaim,
+			}
+		}
+	}
+	return v
+}
+
+// HasEnvironment reports whether the variable has an entry of its own for the
+// named environment.
+func (v EnvVar) HasEnvironment(name string) bool {
+	for _, own := range v.Environments {
+		if own.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // HealthSpec is how the platform finds out whether an application is

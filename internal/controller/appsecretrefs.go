@@ -109,11 +109,18 @@ func CheckEnvSecretRef(variable, secret string) error {
 // checks the release it is about to materialize and refuses to deploy it.
 func CheckEnvSecretRefs(vars []kitchenv1alpha1.EnvVar) error {
 	for _, v := range vars {
-		if v.SecretRef == nil {
-			continue
+		if v.SecretRef != nil {
+			if err := CheckEnvSecretRef(v.Name, v.SecretRef.Name); err != nil {
+				return err
+			}
 		}
-		if err := CheckEnvSecretRef(v.Name, v.SecretRef.Name); err != nil {
-			return err
+		for _, own := range v.Environments {
+			if own.SecretRef == nil {
+				continue
+			}
+			if err := CheckEnvSecretRef(v.Name, own.SecretRef.Name); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

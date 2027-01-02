@@ -154,6 +154,18 @@ type envVar struct {
 	// names and is never resolved, here or on the platform.
 	Value        string `json:"value,omitempty"`
 	PreviewValue string `json:"previewValue,omitempty"`
+	// Environments are the named environments that read something else, on
+	// the same terms: a literal only where the values route was asked.
+	Environments []environmentEnvVar `json:"environments,omitempty"`
+}
+
+// environmentEnvVar is what a variable is in one named environment.
+type environmentEnvVar struct {
+	Name       string  `json:"name"`
+	Set        bool    `json:"set"`
+	FromSecret *keyRef `json:"fromSecret,omitempty"`
+	FromClaim  *keyRef `json:"fromClaim,omitempty"`
+	Value      string  `json:"value,omitempty"`
 }
 
 // projectSecret is one of a project's own secrets — the credentials Kitchen
@@ -997,6 +1009,9 @@ type variableChange struct {
 	// PreviewOnly marks a change confined to the preview override: the two
 	// releases agree about what every environment but a preview runs with.
 	PreviewOnly bool `json:"previewOnly,omitempty"`
+	// OnlyIn names the environments the change is confined to, where the two
+	// releases agree about every other one.
+	OnlyIn []string `json:"onlyIn,omitempty"`
 }
 
 // fieldChange is one runtime field, with both values: a port, a replica count
@@ -1512,6 +1527,17 @@ type envVarWrite struct {
 	PreviewValue *string `json:"previewValue,omitempty"`
 	FromSecret   *keyRef `json:"fromSecret,omitempty"`
 	FromClaim    *keyRef `json:"fromClaim,omitempty"`
+	// Environments left out keeps every entry the variable has; a list
+	// replaces them, and an entry in it that is a name alone is kept as it is.
+	Environments *[]environmentEnvVarWrite `json:"environments,omitempty"`
+}
+
+// environmentEnvVarWrite is one environment's entry on the way in.
+type environmentEnvVarWrite struct {
+	Name       string  `json:"name"`
+	Value      *string `json:"value,omitempty"`
+	FromSecret *keyRef `json:"fromSecret,omitempty"`
+	FromClaim  *keyRef `json:"fromClaim,omitempty"`
 }
 
 // decodeJSON reads one of the platform's payloads, failing in the CLI's own

@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -308,8 +309,13 @@ func projectSecretTransition(project *kitchenv1alpha1.Project, secret, operation
 func projectSecretReaders(project *kitchenv1alpha1.Project, name string) []string {
 	var readers []string
 	for _, variable := range project.Spec.Env {
-		ref := variable.SecretRef
-		if ref != nil && ref.Name == controller.ProjectSecretsName && ref.Key == name {
+		reads := func(ref *kitchenv1alpha1.SecretKeySelector) bool {
+			return ref != nil && ref.Name == controller.ProjectSecretsName && ref.Key == name
+		}
+		if reads(variable.SecretRef) ||
+			slices.ContainsFunc(variable.Environments, func(own kitchenv1alpha1.EnvironmentEnvVar) bool {
+				return reads(own.SecretRef)
+			}) {
 			readers = append(readers, variable.Name)
 		}
 	}

@@ -197,6 +197,7 @@ export function changeDetail(variable: VariableChange): string {
       return `unset → ${source(variable.source)}`;
     case "changed":
       if (variable.previewOnly) return "only the preview override differs";
+      if (variable.onlyIn?.length) return `only the value for ${variable.onlyIn.join(", ")} differs`;
       if (variable.againstSource !== variable.source) {
         return `${source(variable.againstSource)} → ${source(variable.source)}`;
       }

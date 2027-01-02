@@ -55,6 +55,18 @@ export interface EnvVar {
   value?: string;
   /** The same for the preview override. */
   previewValue?: string;
+  /** The named environments that read something else. */
+  environments?: EnvironmentEnvVar[];
+}
+
+/** What a variable is in one named environment, on the same terms: a literal
+ * only from `projectEnvValues`, and a reference never resolved. */
+export interface EnvironmentEnvVar {
+  name: string;
+  set: boolean;
+  fromSecret?: KeyRef;
+  fromClaim?: KeyRef;
+  value?: string;
 }
 
 /**
@@ -110,6 +122,16 @@ export interface EnvVarWrite {
   name: string;
   value?: string;
   previewValue?: string;
+  fromSecret?: KeyRef;
+  fromClaim?: KeyRef;
+  /** Left out keeps every entry the variable has. A list replaces them, and an
+   * entry in it that is a name alone keeps what that environment reads. */
+  environments?: EnvironmentEnvVarWrite[];
+}
+
+export interface EnvironmentEnvVarWrite {
+  name: string;
+  value?: string;
   fromSecret?: KeyRef;
   fromClaim?: KeyRef;
 }
@@ -1542,6 +1564,9 @@ export interface VariableChange {
    * preview-only edit would read, on a production environment, as a change to
    * production — which it is not. */
   previewOnly?: boolean;
+  /** The environments the change is confined to, where the two releases agree
+   * about every other one. */
+  onlyIn?: string[];
 }
 
 /** One runtime field across the two snapshots. Unlike a variable these carry

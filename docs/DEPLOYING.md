@@ -168,6 +168,17 @@ A variable can have a different value in previews:
 kitchen env set --preview STRIPE_KEY=pk_test_...
 ```
 
+And a different one in an environment of its own, such as a staging stage:
+
+```sh
+kitchen env set --environment shop-staging --from-claim DATABASE_URL=shop-staging-db:url
+```
+
+**Set those before the first deploy into staging.** A stage reads what
+production reads until it is told otherwise, and its first deploy runs the
+migrations. Give the staging claim preview mode `none` as well, unless previews
+read it: every preview otherwise gets a branch of it too.
+
 ### The project's own secrets
 
 For a credential the platform did not mint — a third-party API key:

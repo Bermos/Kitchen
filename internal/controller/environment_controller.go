@@ -338,6 +338,9 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err := CheckEnvSecretRefs(release.Spec.ConfigSnapshot.Env); err != nil {
 		return r.notReady(ctx, env, "EnvSecretRefRefused", err)
 	}
+	if err := checkEnvironmentValues(project, env, release); err != nil {
+		return r.notReady(ctx, env, reasonEnvironmentValueMissing, err)
+	}
 
 	kitchen := &kitchenv1alpha1.Kitchen{}
 	if err := r.Get(ctx, types.NamespacedName{Name: KitchenSingletonName}, kitchen); err != nil {
@@ -885,6 +888,9 @@ func (r *EnvironmentReconciler) resolveEnv(
 	// certificate is the binding's, not the claim's.
 	mounted := map[string]bool{}
 	for _, v := range release.Spec.ConfigSnapshot.Env {
+		if !isPreview {
+			v = v.ForEnvironment(env.Name)
+		}
 		switch {
 		case v.FromResourceClaim != nil:
 			claim := &kitchenv1alpha1.ResourceClaim{}
