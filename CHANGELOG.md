@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.48.1](https://github.com/Bermos/Kitchen/compare/v0.48.0...v0.48.1) (2027-01-02)
+
+
+### Bug fixes
+
+* **webhooks:** build every project that shares a repository on a push ([257b72f](https://github.com/Bermos/Kitchen/commit/257b72f308aed8d91961f9099ee10e17510da9fd))
+
 ## [0.48.0](https://github.com/Bermos/Kitchen/compare/v0.47.0...v0.48.0) (2026-12-21)
 
 
