@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.49.0](https://github.com/Bermos/Kitchen/compare/v0.48.1...v0.49.0) (2027-01-02)
+
+
+### Features
+
+* **claims:** give each stage its own resources, and share production's only when told to ([1fb6cf7](https://github.com/Bermos/Kitchen/commit/1fb6cf70982bd54c8887b91a7722b8c0ec87cfd5))
+* **projects:** give a variable its own value in one environment ([5fc5435](https://github.com/Bermos/Kitchen/commit/5fc543500914ecec965e04ea69365d030772fe83))
+
+
+### Bug fixes
+
+* **cli:** keep the references of other variables when env rm removes one ([ccb9ef1](https://github.com/Bermos/Kitchen/commit/ccb9ef138bf9f19f96f5bca11570e3f03180b3a3))
+
 ## [0.48.1](https://github.com/Bermos/Kitchen/compare/v0.48.0...v0.48.1) (2027-01-02)
 
 
