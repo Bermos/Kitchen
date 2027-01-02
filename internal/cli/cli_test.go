@@ -796,6 +796,29 @@ func TestEnvSetKeepsEveryOtherVariableWithoutReadingItsValue(t *testing.T) {
 	}
 }
 
+// Removing one variable used to send the others back by name alone, which
+// clears a reference: it is what the variable is, not a value being kept.
+func TestEnvRmKeepsTheReferencesOfTheOthers(t *testing.T) {
+	h := newHarness(t)
+	h.env["KITCHEN_PROJECT"] = testProject
+	h.platform.project = &project{Name: testProject, Env: []envVar{
+		{Name: "DATABASE_URL", FromClaim: &keyRef{Name: "shop-db", Key: "url"}}, {Name: "LOG_LEVEL", Set: true},
+	}}
+
+	if code := h.run("env", "rm", "LOG_LEVEL", "--yes", "--json"); code != exitOK {
+		t.Fatalf("exit %d, stderr: %s", code, h.stderr.String())
+	}
+	sent := struct {
+		Env []envVarWrite `json:"env"`
+	}{}
+	if err := json.Unmarshal([]byte(h.platform.sent("PATCH", "/env")[0].Body), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.Env) != 1 || sent.Env[0].FromClaim == nil {
+		t.Fatalf("the other variable lost its claim: %+v", sent.Env)
+	}
+}
+
 // `env list` is the default and says only what is there; `--values` is the act
 // of asking, on a second route. Both halves matter: a value has to arrive when
 // it was asked for, and must not when it was not (#598).

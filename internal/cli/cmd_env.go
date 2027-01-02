@@ -391,7 +391,7 @@ func removeEnv(parent context.Context, r *Runtime, names []string, yes bool) err
 			delete(removing, variable.Name)
 			continue
 		}
-		kept = append(kept, envVarWrite{Name: variable.Name})
+		kept = append(kept, keepEnv(variable))
 	}
 	if len(removing) > 0 {
 		missing := make([]string, 0, len(removing))
@@ -430,12 +430,7 @@ func mergeEnv(existing []envVar, changes map[string]*envVarWrite) []envVarWrite 
 			out = append(out, *changed)
 			continue
 		}
-		// Untouched: name alone keeps the literal value, and the reference has
-		// to be restated because it is not a value the platform is holding on
-		// this variable's behalf — it is what the variable *is*.
-		keep := envVarWrite{Name: variable.Name}
-		keep.FromSecret, keep.FromClaim = variable.FromSecret, variable.FromClaim
-		out = append(out, keep)
+		out = append(out, keepEnv(variable))
 	}
 
 	added := make([]string, 0, len(changes))
@@ -449,6 +444,13 @@ func mergeEnv(existing []envVar, changes map[string]*envVarWrite) []envVarWrite 
 		out = append(out, *changes[name])
 	}
 	return out
+}
+
+// keepEnv is a variable sent back untouched: name alone keeps the literal value,
+// and the reference has to be restated because it is not a value the platform is
+// holding on this variable's behalf — it is what the variable *is*.
+func keepEnv(variable envVar) envVarWrite {
+	return envVarWrite{Name: variable.Name, FromSecret: variable.FromSecret, FromClaim: variable.FromClaim}
 }
 
 // readAssignments reads NAME=VALUE lines out of a file, or out of stdin for
